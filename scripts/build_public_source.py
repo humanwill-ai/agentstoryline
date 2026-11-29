@@ -17,7 +17,11 @@ from agentstoryline_version import __version__
 MANIFEST_NAME = "PUBLIC_SOURCE_MANIFEST.json"
 
 # Exact paths only. Adding a source file requires explicit review here.
-PUBLIC_FILES = tuple("""
+REVIEW_SKILL_FILES = (
+    ".agents/skills/agentstoryline-review/SKILL.md",
+    ".agents/skills/agentstoryline-review/references/artex.md",
+)
+PUBLIC_FILES = REVIEW_SKILL_FILES + tuple("""
 .gitignore
 CHANGELOG.md
 CONTRIBUTING.md
@@ -29,6 +33,7 @@ adapters/__init__.py
 adapters/artex/__init__.py
 adapters/artex/coverage.py
 adapters/artex/importer.py
+adapters/artex/lazy_source.py
 adapters/codex/__init__.py
 adapters/codex/importer.py
 adapters/orcareplay/__init__.py
@@ -44,6 +49,8 @@ analysis/__init__.py
 analysis/artex_relationships.py
 analysis/correlations.py
 analysis/explanation_handoff.py
+analysis/explanation_jobs.py
+analysis/explanation_milestone_review.py
 analysis/explanation_profiles.py
 analysis/explanation_provider.py
 analysis/explanation_service.py
@@ -60,6 +67,7 @@ contracts/analysis-response.schema.json
 contracts/bundle.schema.json
 core/__init__.py
 core/bundle.py
+core/indexed_limits.py
 docs/ARTEX_ORCA_WALKTHROUGH.md
 docs/ARTEX_RELATIONSHIPS.md
 docs/BRANDING.md
@@ -74,6 +82,7 @@ docs/PUBLIC_SOURCE_AUDIT.md
 docs/RELEASE_COMMANDS.md
 docs/RELEASE_NOTES_V0_1.md
 docs/RELEASE_NOTES_V0_2.md
+docs/RELEASE_NOTES_V0_3.md
 docs/RELEASE_SCOPE_V0_1.md
 docs/RELEASE_VALIDATION.md
 docs/REPLAY.md
@@ -143,6 +152,8 @@ tests/test_compact_chat.py
 tests/test_explanation_controls.py
 tests/test_explanation_frontend.py
 tests/test_explanation_handoff.py
+tests/test_explanation_jobs.py
+tests/test_explanation_milestone_review.py
 tests/test_explanation_profiles.py
 tests/test_explanation_provider.py
 tests/test_explanation_service.py
@@ -151,9 +162,16 @@ tests/test_explanation_store.py
 tests/test_explanation_workflow.py
 tests/test_explanations.py
 tests/test_flow.py
+tests/test_finding_visibility.py
 tests/test_generic_milestone_ui.py
 tests/test_import_control_unlock.py
 tests/test_integration.py
+tests/test_large_native_viewer.py
+tests/test_paged_recording.py
+tests/test_paged_relationships.py
+tests/test_paged_scrub_preview.py
+tests/test_paged_timeline.py
+tests/test_paged_viewer_ui.py
 tests/test_link_lane_ui.py
 tests/test_logical_storyline.py
 tests/test_milestone_enrichment.py
@@ -174,6 +192,16 @@ tests/test_original_artifacts_http.py
 tests/test_otlp_adapter.py
 tests/test_pacing.py
 tests/test_public_source.py
+tests/test_artex_lazy_source.py
+tests/test_artex_shared_event_storage.py
+tests/test_disk_native_service.py
+tests/test_fast_artex.py
+tests/test_indexed_limits.py
+tests/test_lazy_native_import.py
+tests/test_lazy_native_projection.py
+tests/test_native_cache.py
+tests/test_preview_recovery.py
+tests/test_streamed_evidence_encoding.py
 tests/test_recording.py
 tests/test_release_candidate.py
 tests/test_release_examples.py
@@ -213,7 +241,19 @@ web/flow.css
 web/flow.html
 web/flow.js
 web/flow.py
+web/fast_artex.py
+web/lazy_artex_import.py
+web/lazy_native.py
+web/native_cache.py
 web/pacing.py
+web/paged_chat_layout.js
+web/paged_playback.js
+web/paged_recording.py
+web/paged_relationships.js
+web/paged_timeline.css
+web/paged_timeline.js
+web/paged_viewer.css
+web/paged_viewer.js
 web/recording.py
 web/render.py
 web/replay_view.py
@@ -266,7 +306,7 @@ def _checked_paths():
         path = PurePosixPath(name)
         if (path.is_absolute() or path.as_posix() != name or ".." in path.parts
                 or "\\" in name or name == MANIFEST_NAME
-                or any(part in FORBIDDEN_PARTS for part in path.parts)
+                or (name not in REVIEW_SKILL_FILES and any(part in FORBIDDEN_PARTS for part in path.parts))
                 or path.name in FORBIDDEN_NAMES
                 or path.name.startswith(".env") or "mixkit" in name.lower()
                 or path.suffix.lower() in {".key", ".pem", ".pyc", ".pyo", ".wav"}):

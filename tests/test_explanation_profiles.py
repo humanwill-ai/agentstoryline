@@ -23,6 +23,20 @@ class ProfileTests(unittest.TestCase):
         self.assertIsNone(profile.recorded_description(event))
         self.assertEqual(profile.context(event)['recorded_fields'], {})
 
+    def test_artex_context_preserves_bounded_source_classification(self):
+        event = {'id': 'e', 'kind': 'observation', 'data': {
+            'source_table': 'findings', 'source_record': {
+                'kind': 'finding', 'summary': 'Source reported a missing label',
+                'private_tracking_ref': 'not part of the preview'}}}
+        artex = profile_for({'manifest': {'agent': {'name': 'Artex'}}})
+        generic = profile_for({})
+        context = artex.context(event)
+        self.assertEqual(context['source_table'], 'findings')
+        self.assertEqual(context['source_record_kind'], 'finding')
+        self.assertEqual(context['recorded_fields'], {'summary': 'Source reported a missing label'})
+        self.assertNotIn('private_tracking_ref', json.dumps(context))
+        self.assertNotIn('source_table', generic.context(event))
+
     def test_resume_skips_history_usage_parameters_and_recorded_descriptions(self):
         bundle = {'manifest': {'agent': {'name': 'Artex'}}, 'events': [
             {'id': 'a', 'kind': 'observation', 'data': {}},

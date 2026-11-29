@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.0 — 2026-11-29
+
+See the [v0.3.0 notes](docs/RELEASE_NOTES_V0_3.md) for measured gains and import limits.
+
+- Open long recordings with a whole-run overview, paged chat and timeline,
+  on-demand details, a page coverage strip and observed-activity clock.
+- Enable indexed import for eligible Artex v3 plain tar archives, background
+  evidence verification, verified cache reuse and interrupted-import recovery.
+- Reduce import time and server memory through streamed model rows, shared
+  evidence storage, disk-backed pages and deferred full analysis/export.
+- Admit eligible indexed archives up to 600 MiB, retaining separate row, member,
+  portable and adapter limits.
+- Preserve compact Artex/Orca telemetry matching through canonical evidence
+  digests, including detached portable reopen.
+- Improve offline description delivery, progress, milestone selection and
+  manual prompt copying. Interpretations retain their evidence references.
+
 ## v0.2.0 — 2026-10-24
 
 Application/source version update; a GitHub release is a separate publication.

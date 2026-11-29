@@ -3,7 +3,8 @@
 import copy
 import unittest
 
-from web.time_axis import build_story_axis
+from web.time_axis import build_activity_window, build_story_axis
+from web.paged_recording import PagedRecording
 from web.render import build_payload
 
 
@@ -13,6 +14,41 @@ def activity(aid, start, end=None, timing='instant', events=()):
 
 
 class StoryAxisTests(unittest.TestCase):
+    def test_observed_artex_window_is_additive_in_full_and_paged_views(self):
+        bundle = {'manifest': {'run_id': 'synthetic-activity-window',
+                               'started_at': '2026-01-01T00:00:00Z',
+                               'agent': {'name': 'Artex'}, 'source': {'adapter': 'artex'},
+                               'completeness': {'status': 'partial', 'gaps': []}},
+                  'events': []}
+        for sequence, (event_id, kind, stamp, basis) in enumerate([
+            ('early-tool', 'tool.start', '00:00:02', 'row_persistence'),
+            ('request', 'model.request', '00:00:30', 'recorded_request_started_at'),
+            ('tool', 'tool.end', '00:00:31', 'recorded_activity_observed_at'),
+            ('response', 'model.response', '00:00:32', 'recorded_response_ended_at'),
+            ('context', 'observation', '00:01:10', 'first_observed_in_this_request_not_execution'),
+            ('late-tool', 'tool.end', '00:01:20', 'snapshot_export_fallback'),
+        ]):
+            bundle['events'].append({'id': event_id, 'kind': kind, 'sequence': sequence,
+                                     'timestamp': '2026-01-01T' + stamp + 'Z',
+                                     'data': {'timestamp_basis': basis}})
+        original = copy.deepcopy(bundle)
+        payload = build_payload(bundle, {})
+        expected = {'start_ms': 30000, 'end_ms': 32000, 'start_event_id': 'request',
+                    'end_event_id': 'response'}
+        self.assertEqual(payload['flow']['activity_window'], expected)
+        self.assertEqual(payload['flow']['duration_ms'], 80000)
+        page = PagedRecording(payload, 'synthetic').view({'payload': payload})
+        self.assertEqual(page['paging']['summary']['activity_window'], expected)
+        self.assertEqual(page['paging']['summary']['duration_ms'], 70000)
+        self.assertEqual(payload['bundle'], original)
+        clock = {'origin_timestamp': bundle['manifest']['started_at'], 'duration_ms': 80000,
+                 'time_mode': 'recorded'}
+        self.assertIsNone(build_activity_window(bundle, **dict(clock, time_mode='review_sequence')))
+        self.assertIsNone(build_activity_window(bundle, **dict(clock, duration_ms=40000,
+                                                              origin_timestamp='2026-01-01T00:00:20Z')))
+        bundle['manifest']['source']['adapter'] = 'generic'
+        self.assertIsNone(build_activity_window(bundle, **clock))
+
     def test_flow_payload_carries_additive_axis(self):
         bundle = {'manifest': {'run_id': 'synthetic-axis',
                                'started_at': '2026-01-01T00:00:00Z',
@@ -86,6 +122,38 @@ class StoryAxisTests(unittest.TestCase):
             'recorded_end_ms': 100000, 'display_start_ms': 0,
             'display_end_ms': 100000,
         }])
+
+    def test_gap_boundaries_preserve_order_across_tied_and_extended_endpoints(self):
+        storyline = {'duration_ms': 110000, 'activities': [
+            activity('earlier', 0, events=('earlier-event',)),
+            activity('first-interval', 40000, 50000, 'interval', ('shared', 'first')),
+            activity('point-at-start', 40000, events=('point', 'shared')),
+            activity('extending-interval', 45000, 60000, 'interval', ('extension',)),
+            activity('ending-interval', 50000, 60000, 'interval', ('extension', 'end')),
+            activity('later', 110000, events=('shared', 'later-event')),
+        ], 'edges': [{'source_ms': 40000, 'source_activity_id': 'first-interval',
+                      'source_event_id': 'edge'}]}
+        flow = {'time_mode': 'recorded', 'messages': [
+            {'offset_ms': 40000, 'activity_id': 'point-at-start',
+             'event_ids': ['message', 'point']},
+            {'offset_ms': 60000, 'activity_id': 'ending-interval',
+             'event_ids': ['ending-message', 'extension']},
+        ]}
+
+        breaks = [item for item in build_story_axis(storyline, flow)['segments']
+                  if item['kind'] == 'idle_break']
+
+        self.assertEqual(
+            [(item['recorded_start_ms'], item['recorded_end_ms']) for item in breaks],
+            [(0, 40000), (60000, 110000)])
+        self.assertEqual(breaks[0]['boundary_activity_ids'],
+                         ['earlier', 'point-at-start', 'first-interval'])
+        self.assertEqual(breaks[0]['boundary_event_ids'],
+                         ['earlier-event', 'point', 'shared', 'message', 'edge', 'first'])
+        self.assertEqual(breaks[1]['boundary_activity_ids'],
+                         ['extending-interval', 'ending-interval', 'later'])
+        self.assertEqual(breaks[1]['boundary_event_ids'],
+                         ['extension', 'end', 'ending-message', 'shared', 'later-event'])
 
     def test_incomplete_endpoints_do_not_invent_occupied_interval(self):
         storyline = {'duration_ms': 100000, 'activities': [

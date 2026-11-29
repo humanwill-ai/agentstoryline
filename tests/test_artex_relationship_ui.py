@@ -41,7 +41,11 @@ drawDependencies();process.stdout.write(JSON.stringify(added));
     def test_inspector_and_controls_preserve_source_claims(self):
         inspector = helper('inspectArtexRelationship')
         self.assertIn('item.evidence_event_ids', inspector)
-        self.assertIn("section('Exact source record · '+id,p.evidence_text?.[id]?.event??event)", inspector)
+        self.assertIn('appendNativeEvent(box,id,event)', inspector)
+        evidence = helper('appendNativeEvent')
+        self.assertIn("section('Exact original event',p.evidence_text?.[id]?.event??event)", evidence)
+        self.assertIn("section('Source event preview',event)", evidence)
+        self.assertIn("artifactRequest('/api/native-event',id)", evidence)
         self.assertIn('does not establish an execution dependency', inspector)
         self.assertIn("const relationshipKinds={task_structure:true,evidence_binding:true}", SOURCE)
         self.assertIn('if(!isArtexRelationships)return;', helper('buildArtexRelationshipStrip'))

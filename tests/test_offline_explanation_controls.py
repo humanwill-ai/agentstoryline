@@ -1,16 +1,55 @@
 """Synthetic manual handoff controls; no provider calls or output execution."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'web/flow.js').read_text()
 
 class OfflineExplanationControlsTests(unittest.TestCase):
+    def test_copy_codex_prompt_exact_text_and_manual_fallback(self):
+        html=(ROOT/'web/flow.html').read_text()
+        self.assertIn('id="explanation-copy-prompt"',html)
+        self.assertIn('id="explanation-copy-status"',html)
+        self.assertIn("$('explanation-prompt-text').textContent=codexChatPrompt();",SOURCE)
+        helper=SOURCE[SOURCE.index('function codexChatPrompt'):SOURCE.index('function renderExplanationWorker')]
+        start=SOURCE.index("$('explanation-copy-prompt').onclick")
+        following=re.search(r"\$\('[^']+'\)\.onclick",SOURCE[start+1:])
+        self.assertIsNotNone(following)
+        handler=SOURCE[start:start+1+following.start()]
+        setup="""
+const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);};
+let queueCalls=0,copied=[];
+const explanationRequest=()=>{queueCalls++;throw new Error('Unexpected queue request');};
+const explanationOfflinePoll=()=>{queueCalls++;throw new Error('Unexpected queue poll');};
+const navigator={clipboard:{writeText:async text=>{copied.push(text);}}};
+"""
+        scenario="""
+(async()=>{
+await $('explanation-copy-prompt').onclick();
+const success=$('explanation-copy-status').textContent;
+navigator.clipboard.writeText=async()=>{throw new Error('Permission denied');};
+await $('explanation-copy-prompt').onclick();
+const denied=$('explanation-copy-status').textContent;
+delete navigator.clipboard;
+await $('explanation-copy-prompt').onclick();
+const unavailable=$('explanation-copy-status').textContent;
+process.stdout.write(JSON.stringify({copied,success,denied,unavailable,queueCalls}));
+})();
+"""
+        result=json.loads(subprocess.check_output(['node','-e',setup+helper+handler+scenario],text=True))
+        self.assertEqual(result['copied'],['Process pending descriptions in AgentStoryline'])
+        self.assertRegex(result['success'].lower(),r'copied')
+        for outcome in ['denied','unavailable']:
+            self.assertRegex(result[outcome].lower(),r'copy.*manual|manual.*copy')
+            self.assertIn('prompt',result[outcome].lower())
+        self.assertEqual(result['queueCalls'],0)
+
     def test_modes_and_manual_workflow(self):
         html=(ROOT/'web/flow.html').read_text()
         self.assertIn('<option value="offline">Offline / Codex session</option><option value="api">API</option>',html)
-        for text in ['does not connect to Codex automatically','No API key or provider parameters','Import Codex response','explanation-serve /path/to/recording.traceforge.json']:
+        for text in ['Queue the current recording, then paste this prompt into your Codex chat.','Import Codex response','explanation-serve /path/to/recording.traceforge.json']:
             self.assertIn(text,html)
         mode=SOURCE[SOURCE.index("$('explanation-mode').onchange"):SOURCE.index('async function explanationOfflinePoll')]
         self.assertIn("$('explanation-key').value='';",mode)
@@ -25,25 +64,29 @@ class OfflineExplanationControlsTests(unittest.TestCase):
         self.assertNotIn('<details id="explanation-options" open',html)
         handler=SOURCE[SOURCE.index("$('explanation-offline-start').onclick"):SOURCE.index("$('explanation-offline-cancel').onclick")]
         self.assertIn("explanationRequest('/api/offline-start',body)",handler)
+        self.assertLess(handler.index('Preparing the review request'), handler.index("await explanationRequest('/api/offline-start'"))
         self.assertNotIn('downloadExplanation(',handler)
         self.assertNotIn('/api/generate',handler)
         poll=SOURCE[SOURCE.index('async function explanationOfflinePoll'):SOURCE.index("$('explanation-offline-start').onclick")]
-        for text in ['Waiting for Codex session. Action needed: send “Process pending descriptions in AgentStoryline” in your Codex chat. This queue does not notify or start Codex automatically. If you already asked, your session will save the results here. No file path is needed.',"explanationRequest('/api/offline-status')",'epoch!==explanationPollEpoch','explanationOfflinePollInFlight===epoch','await explanationAnnotations(epoch)','await explanationHistory(epoch)']:
+        for text in ['renderExplanationWorker(state)',"explanationRequest('/api/offline-status')",'epoch!==explanationPollEpoch','explanationOfflinePollInFlight===epoch','await explanationAnnotations(epoch)','await explanationHistory(epoch)']:
             self.assertIn(text,poll)
         self.assertNotIn('setExplanationBusy(true)',poll)
         self.assertNotIn('reset(',poll)
 
     def test_queue_poll_wait_complete_and_stale_guard(self):
-        functions=SOURCE[SOURCE.index('async function explanationOfflinePoll'):SOURCE.index("$('explanation-offline-start').onclick")]
+        functions=SOURCE[SOURCE.index('function explanationOfflineMessage'):SOURCE.index("$('explanation-offline-start').onclick")]
         setup="""
-let explanationPollEpoch=1,explanationDisposed=false,explanationOfflineBusy=false,explanationBusy=false,explanationOfflineWaiting=false,explanationOfflinePollInFlight=null,explanationTimer=0,annotations=0,history=0,resolveOld;
+let explanationPollEpoch=1,explanationDisposed=false,explanationOfflineBusy=false,explanationBusy=false,explanationOfflineWaiting=false,explanationOfflinePollInFlight=null,explanationOfflineState=null,explanationOfflineApplied=null,explanationTimer=0,annotations=0,history=0,resolveOld;
 const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);};
 const explanationOffline=()=>true,setExplanationBusy=()=>{},checkExplanationBinding=()=>{},updateExplanationEstimate=()=>{};
 const explanationAnnotations=async()=>{annotations++;},explanationHistory=async()=>{history++;};
 let state={state:'waiting',total:2,completed:0};let explanationRequest=async()=>state;
 """
         scenario="""
-(async()=>{await explanationOfflinePoll();clearTimeout(explanationTimer);const waiting=explanationOfflineWaiting&&$('explanation-status').textContent.startsWith('Waiting for Codex session.');state={state:'complete',total:2,completed:2};await explanationOfflinePoll();const complete=!explanationOfflineWaiting&&annotations===1&&history===1;state={state:'waiting',total:2,completed:0};$('explanation-status').textContent='Import failed: wrong recording';await explanationOfflinePoll(1,false);clearTimeout(explanationTimer);const quiet=$('explanation-status').textContent==='Import failed: wrong recording';explanationOfflineWaiting=false;explanationRequest=()=>new Promise(resolve=>{resolveOld=resolve;});const old=explanationOfflinePoll();explanationPollEpoch++;resolveOld({state:'waiting'});await old;process.stdout.write(JSON.stringify({waiting,complete,quiet,staleIgnored:!explanationOfflineWaiting}));})();
+(async()=>{await explanationOfflinePoll();clearTimeout(explanationTimer);const waiting=explanationOfflineWaiting&&$('explanation-status').textContent.startsWith('Waiting for Codex session.');state={state:'running',total:2,completed:2,reviewing_milestones:true};
+await explanationOfflinePoll();clearTimeout(explanationTimer);
+const reviewing=$('explanation-status').textContent.includes('Reviewing milestones')&&annotations===1&&history===1;
+state={state:'complete',total:2,completed:2};await explanationOfflinePoll();const complete=reviewing&&!explanationOfflineWaiting&&annotations===2&&history===2;state={state:'waiting',total:2,completed:0};$('explanation-status').textContent='Import failed: wrong recording';await explanationOfflinePoll(1,false);clearTimeout(explanationTimer);const quiet=$('explanation-status').textContent==='Import failed: wrong recording';explanationOfflineWaiting=false;explanationRequest=()=>new Promise(resolve=>{resolveOld=resolve;});const old=explanationOfflinePoll();explanationPollEpoch++;resolveOld({state:'waiting'});await old;process.stdout.write(JSON.stringify({waiting,complete,quiet,staleIgnored:!explanationOfflineWaiting}));})();
 """
         result=json.loads(subprocess.check_output(['node','-e',setup+functions+scenario],text=True))
         self.assertEqual(result,dict(waiting=True,complete=True,quiet=True,staleIgnored=True))
@@ -56,6 +99,20 @@ let state={state:'waiting',total:2,completed:0};let explanationRequest=async()=>
         self.assertIn('Switch to Offline / Codex session to cancel this request.',SOURCE)
         self.assertIn("$('explanation-retry').disabled=explanationOfflineWaiting||value",SOURCE)
         self.assertIn("$('explanation-retry').onclick=async()=>{if(explanationOfflineWaiting)return;",SOURCE)
+
+    def test_delivery_status_guides_manual_pickup(self):
+        helper = SOURCE[SOURCE.index('function explanationOfflineMessage'):SOURCE.index('function renderExplanationWorker')]
+        scenario = """
+const outcomes=['acknowledged','queued','unsupported_thread','unconfirmed','failed'];
+const messages=outcomes.map(delivery=>explanationOfflineMessage({state:'waiting',delivery,total:2,completed:1}));
+process.stdout.write(JSON.stringify(messages));
+"""
+        messages = json.loads(subprocess.check_output(['node', '-e', helper + scenario], text=True))
+        for message, detail in zip(messages, ['queued the notification', 'could not resume', 'top-level Codex chat',
+                                              'could not be confirmed', 'notification failed']):
+            self.assertIn(detail, message)
+            self.assertIn('“Process pending descriptions in AgentStoryline”', message)
+            self.assertIn('1 / 2 completed', message)
 
     def test_provider_destination_and_empty_missing_feedback(self):
         html=(ROOT/'web/flow.html').read_text()

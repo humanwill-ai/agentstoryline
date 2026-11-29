@@ -61,7 +61,7 @@ class PublicSourceTests(unittest.TestCase):
     def test_release_material_and_version_bytes_are_preserved_without_extra_drafts(self):
         release_paths = (
             "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
-            "docs/RELEASE_NOTES_V0_1.md", "docs/PUBLICATION_CHECKLIST.md",
+            "docs/RELEASE_NOTES_V0_1.md", "docs/RELEASE_NOTES_V0_3.md", "docs/PUBLICATION_CHECKLIST.md",
             "docs/RELEASE_COMMANDS.md", "scripts/verify_release_candidate.py",
             "tests/test_release_candidate.py", "docs/ORCAREPLAY_ADAPTER.md",
             "adapters/orcareplay/__init__.py", "adapters/orcareplay/importer.py",
@@ -145,13 +145,28 @@ class PublicSourceTests(unittest.TestCase):
     def test_allowlist_cannot_omit_notices_or_admit_prohibited_paths(self):
         for name in ("../private", "/private/file", "work/private.json",
                      ".env", "docs/HANDOFF.md", "integrations/artex.lock.json",
-                     "assets/mixkit-pop.wav", ".git/config", "secret.pem"):
+                     "assets/mixkit-pop.wav", ".git/config", "secret.pem",
+                     ".agents/private.md", ".agents/skills/agentstoryline-review/private.md",
+                     ".agents/skills/other/SKILL.md"):
             with self.subTest(name=name), patch.object(builder, "PUBLIC_FILES", self.paths + (name,)):
                 with self.assertRaises(ValueError):
                     self.build()
         with patch.object(builder, "PUBLIC_FILES", ("README.md",)):
             with self.assertRaisesRegex(ValueError, "license and notices"):
                 self.build()
+
+
+class PublicInventoryTests(unittest.TestCase):
+    def test_product_modules_and_regressions_are_explicitly_reviewed(self):
+        # Integration pin tests depend on private integration configuration.
+        excluded = {"tests/test_integration_pin.py"}
+        for directory in ("adapters", "analysis", "core", "web", "tests"):
+            for path in (builder.ROOT / directory).rglob("*"):
+                name = path.relative_to(builder.ROOT).as_posix()
+                if path.is_file() and path.suffix in {".py", ".js", ".css", ".html"} and name not in excluded:
+                    with self.subTest(path=name):
+                        self.assertIn(name, builder.PUBLIC_FILES)
+        self.assertIn("docs/RELEASE_NOTES_V0_3.md", builder.PUBLIC_FILES)
 
 
 if __name__ == "__main__":

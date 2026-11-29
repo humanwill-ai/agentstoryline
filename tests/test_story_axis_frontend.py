@@ -13,12 +13,36 @@ def node(script):
         raise AssertionError(result.stderr)
 
 
-AXIS_HELPERS = "function storyAxisFromFlow" + SOURCE.split(
-    "function storyAxisFromFlow", 1
+AXIS_HELPERS = "function storylineDisplayClock" + SOURCE.split(
+    "function storylineDisplayClock", 1
 )[1].split("function initialize", 1)[0]
+WINDOW_CLOCK = SOURCE[SOURCE.index("const suppliedActivityWindow="):SOURCE.index("const storyDisplayDuration=")]
 
 
 class StoryAxisFrontendTests(unittest.TestCase):
+    def test_condensed_clock_uses_observed_window_and_preserves_evidence_elapsed(self):
+        node(AXIS_HELPERS + r"""
+const assert=require('node:assert/strict');
+const window={start_ms:2700000,end_ms:3082000,start_event_id:'start',end_event_id:'end'};
+const f={time_mode:'recorded',activity_window:window},storyRecordedDuration=3200000;
+const duration=storyRecordedDuration;
+let untimed=false,storyAxisMode='condensed';
+const clock=value=>String(Math.floor(Math.max(0,value)/60000)).padStart(2,'0')+':'+String(Math.floor(Math.max(0,value)/1000)%60).padStart(2,'0');
+""" + WINDOW_CLOCK + r"""
+assert.equal(storylineProgress(-1),'Before activity · 06:22 observed');
+assert.equal(storylineProgress(2699999),'Before activity · 06:22 observed');
+assert.equal(storylineProgress(2700000),'Activity elapsed 00:00 / 06:22');
+assert.equal(storylineProgress(2705000),'Activity elapsed 00:05 / 06:22');
+assert.equal(storylineProgress(3082000),'Activity elapsed 06:22 / 06:22');
+assert.equal(storylineProgress(3082001),'After activity · 06:22 observed');
+storyAxisMode='recorded';
+assert.equal(storyClock(2705000),'45:05');
+assert.equal(storylineProgress(2705000),'Evidence elapsed 45:05 / 53:20');
+untimed=true;
+assert.equal(storylineProgress(2705000),'Recorded time unavailable');
+assert.deepEqual(window,{start_ms:2700000,end_ms:3082000,start_event_id:'start',end_event_id:'end'});
+""")
+
     def test_recorded_axis_segments_are_consumed_without_rewriting_source_time(self):
         node(AXIS_HELPERS + r"""
 const assert=require('node:assert/strict');

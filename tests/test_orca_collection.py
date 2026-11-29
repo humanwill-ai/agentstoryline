@@ -47,7 +47,9 @@ class OrcaCollectionTests(unittest.TestCase):
         self.assertIsNotNone(store.root)
         originals = [row for row in store.rows if row['path'].endswith('/original.orca')]
         self.assertEqual(len(originals), 2)
-        self.assertEqual(store._read(originals[0]), first.read_bytes())
+        original = next(row for row in store.listing()['artifacts'] if row['path'] == originals[0]['path'])
+        self.assertTrue(original['available'])
+        self.assertEqual(store.read(original['artifact_id'])[1], first.read_bytes())
         requests = [event for event in events if event['kind'] == 'model.request' and event['data']['source_session']['sequence'] == 7]
         ids = [event['data']['request']['messages'][-1]['tool_call_id'] for event in requests]
         self.assertEqual(ids, ['call-1', 'call-1'])

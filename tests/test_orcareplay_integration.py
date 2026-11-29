@@ -59,9 +59,13 @@ class OrcaReplayIntegrationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        # Give the pinned directory reader a path with accessible ancestors in
+        # environments that grant scoped access to macOS Documents.
+        self.example = self.root / 'example'
+        shutil.copytree(EXAMPLE, self.example)
 
     def test_content_dispatch_discriminates_containers_and_preserves_other_sources(self):
-        self.assertEqual(detect_source(EXAMPLE), 'orcareplay')
+        self.assertEqual(detect_source(self.example), 'orcareplay')
         self.assertEqual(detect_source(ARTEX), 'artex')
         for name, raw, expected in [('renamed.json', orca_tar(), 'orcareplay'),
                                      ('nested.tar', orca_tar('run_abcd12/'), 'orcareplay'),
@@ -85,7 +89,7 @@ class OrcaReplayIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unrecognized recording'):
             normalize_source(unknown, self.root / 'state')
         # A manifest alone cannot supply the missing recorded event stream.
-        self.assertEqual(detect_source(EXAMPLE / 'manifest.json'), 'unknown-json')
+        self.assertEqual(detect_source(self.example / 'manifest.json'), 'unknown-json')
 
     def test_zip_detection_rejects_malformed_and_arbitrary_archives(self):
         for raw in [b'PK\x03\x04truncated', b'PKnot a ZIP']:
@@ -107,10 +111,10 @@ class OrcaReplayIntegrationTests(unittest.TestCase):
             detect_source(source)
 
     def test_identity_generic_profile_cli_and_portable_export(self):
-        original = {p.relative_to(EXAMPLE): p.read_bytes() for p in EXAMPLE.rglob('*') if p.is_file()}
+        original = {p.relative_to(self.example): p.read_bytes() for p in self.example.rglob('*') if p.is_file()}
         bundle = self.root / 'bundle'
         result = subprocess.run([sys.executable, str(ROOT / 'agentstoryline.py'), 'import-orcareplay',
-                                 str(EXAMPLE), str(bundle)], cwd=ROOT, capture_output=True, text=True)
+                                 str(self.example), str(bundle)], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         recording = self.root / 'recording.json'
         result = subprocess.run([sys.executable, str(ROOT / 'agentstoryline.py'), 'timeline', str(bundle),
@@ -125,10 +129,10 @@ class OrcaReplayIntegrationTests(unittest.TestCase):
         spoofed['manifest']['agent']['name'] = 'Artex'
         self.assertEqual(source_identity(spoofed)['adapter_id'], 'orcareplay')
         self.assertEqual(profile_for(spoofed).adapter_id, 'generic')
-        self.assertEqual(original, {p.relative_to(EXAMPLE): p.read_bytes() for p in EXAMPLE.rglob('*') if p.is_file()})
+        self.assertEqual(original, {p.relative_to(self.example): p.read_bytes() for p in self.example.rglob('*') if p.is_file()})
 
     def test_cli_native_zip_import_and_export_matches_directory_source(self):
-        expected, _ = normalize_source(EXAMPLE, self.root / 'expected-state')
+        expected, _ = normalize_source(self.example, self.root / 'expected-state')
         for filename in ['recording.orca', 'recording.orca.zip']:
             with self.subTest(filename=filename):
                 source = self.root / filename
@@ -189,6 +193,7 @@ console.log('ok');
         harness = r'''
 const nodes=new Map(['open-recording','open-script','import-status'].map(id=>[id,{value:'',disabled:false}]));
 const document={getElementById:id=>nodes.get(id)};
+const navigatingAfterImport=false,importProgress={hidden:true};
 let importInFlight=false,explanationBusy=false,explanationService=null,attachments=[],current={},nativeCalls=[];
 const setupTelemetry=()=>{},setupShare=()=>{},setupImportPicker=()=>{},setImportChooserDisabled=()=>{},renderFiles=()=>{};
 const openNativeRecording=async file=>{nativeCalls.push(file.name);};

@@ -1,12 +1,15 @@
 """New synthetic HTTP native import tests; providers and recorded commands remain inert."""
 import base64
 import copy
+import hashlib
 import http.client
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 from analysis.explanation_service import ExplanationService, make_server
@@ -47,16 +50,17 @@ class ViewerImportHttpTests(unittest.TestCase):
         self.thread.join()
         self.temp.cleanup()
 
-    def request(self, path, value=None, headers=None):
+    def request(self, path, value=None, headers=None, *, raw_response=False):
         connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
         actual = {'Content-Type': 'application/json', 'Origin': self.origin,
                   'X-TraceForge-Token': self.service.token}
         actual.update(headers or {})
         try:
             connection.request('POST' if value is not None else 'GET', path,
-                body=None if value is None else json.dumps(value).encode(), headers=actual)
+                body=value if value is None or isinstance(value, bytes) else json.dumps(value).encode(), headers=actual)
             response = connection.getresponse()
-            return response.status, json.loads(response.read())
+            body = response.read()
+            return response.status, (body if raw_response else json.loads(body))
         finally:
             connection.close()
 
@@ -64,6 +68,43 @@ class ViewerImportHttpTests(unittest.TestCase):
         return {'recording_id': self.service.recording_id if recording_id is None else recording_id,
                 'filename': 'synthetic.tar',
                 'archive_base64': base64.b64encode(archive_bytes() if raw is None else raw).decode()}
+
+    def test_tracked_stream_reports_progress_while_the_recording_lock_is_held(self):
+        key = str(uuid.uuid4())
+        read = '/api/import-progress?import_id=' + key
+        post = '/api/import-native?import_id=' + key
+        raw = archive_bytes()
+        headers = {'Content-Type': 'application/octet-stream', 'X-TraceForge-Filename': 'synthetic.tar',
+                   'X-TraceForge-Recording-Id': self.service.recording_id}
+        entered, release = threading.Event(), threading.Event()
+        activate = self.service._activate
+
+        def gated_activate(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError('Progress reader blocked behind activation')
+            return activate(*args, **kwargs)
+
+        self.assertEqual(self.request(read)[0], 404)
+        self.assertEqual(self.request(read, headers={'X-TraceForge-Token': ''})[0], 403)
+        self.assertEqual(self.request(read + '&other=1')[0], 400)
+        with patch.object(self.service, '_activate', gated_activate), ThreadPoolExecutor(1) as executor:
+            request = executor.submit(self.request, post, raw, headers)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(self.request(read), (200, {
+                    'stage': 'indexing', 'received_bytes': len(raw), 'total_bytes': len(raw)}))
+            finally:
+                release.set()
+            self.assertEqual(request.result()[0], 200)
+        self.assertEqual(self.request(read)[1]['stage'], 'ready')
+
+        next_id = str(uuid.uuid4())
+        headers['X-TraceForge-Recording-Id'] = self.service.recording_id
+        self.assertEqual(self.request(post.replace(key, next_id), b'bad archive', headers)[0], 400)
+        self.assertEqual(self.request(read.replace(key, next_id))[1]['stage'], 'failed')
+        self.assertEqual(self.request(read)[1]['stage'], 'ready')
+        self.assertEqual(self.service.recording_id, headers['X-TraceForge-Recording-Id'])
 
     def test_success_rebinds_and_portable_audio_explanations_remain_preserved(self):
         # Portable activation retains audio and annotation content; legacy documents
@@ -84,6 +125,29 @@ class ViewerImportHttpTests(unittest.TestCase):
         self.assertEqual(self.request('/api/session')[1]['recording_id'], response['recording_id'])
         self.assertEqual(self.request('/api/source')[1]['native_version'], 3)
         self.assertEqual(self.source.read_bytes(), self.original_source)
+        self.provider.assert_not_called()
+
+    def test_stream_upload_receipt_exact_event_and_original_download(self):
+        raw = archive_bytes()
+        headers = {'Content-Type': 'application/octet-stream', 'X-TraceForge-Filename': 'synthetic.tar',
+                   'X-TraceForge-Recording-Id': self.service.recording_id}
+        self.assertEqual(self.request('/api/import-native', raw, {**headers, 'X-TraceForge-Token': 'wrong'})[0], 403)
+        self.assertEqual(self.request('/api/import-native', raw, {**headers, 'X-TraceForge-Recording-Id': 'old'})[0], 400)
+        with patch('web.viewer_import.NATIVE_INLINE_BYTES', 1):
+            status, active = self.request('/api/import-native', raw, headers)
+        self.assertEqual(status, 200)
+        active_id = {'recording_id': active['recording_id']}
+        status, evidence = self.request('/api/native-evidence', active_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(evidence['receipt']['source_file']['sha256'], hashlib.sha256(raw).hexdigest())
+        event = dict(active_id, event_id='artex.snapshot')
+        status, exact = self.request('/api/native-event', event, raw_response=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(exact)['id'], 'artex.snapshot')
+        status, downloaded = self.request('/api/native-download', active_id, raw_response=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(downloaded, raw)
+        self.assertEqual(self.request('/api/native-download', active_id, {'X-TraceForge-Token': 'wrong'})[0], 403)
         self.provider.assert_not_called()
 
     def test_codex_native_rollout_imports_through_generic_endpoint(self):

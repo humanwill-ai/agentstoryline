@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from web.flow import build_flow
+from web.flow import build_flow, materialize_message_presentation
 from web.storyline import build_storyline
 
 
@@ -20,6 +20,40 @@ class FlowTests(unittest.TestCase):
         result = build_flow(bundle, {}, build_storyline(bundle, {}))
         self.assertEqual(before, bundle)
         return result
+
+    def test_indexed_presentation_keeps_global_semantics_and_restores_page_fields(self):
+        events = [
+            event('request', 'model.request', 0, data={'request': {'messages': [{'content': 'prior'}]}}),
+            event('response', 'model.response', 1, data={'response': {'content': [
+                {'type': 'text', 'text': 'Synthetic response'},
+                {'type': 'tool_use', 'name': 'local', 'input': {'value': 3}}]}}),
+            event('call', 'tool.start', 2, tool='local', call_id='call',
+                  data={'arguments': {'url': 'http://127.0.0.1/local', 'items': [1, 2]}}),
+            event('result', 'tool.end', 3, tool='local', call_id='call',
+                  data={'result': {'content': [{'text': 'STATUS 200\nBODY {}'}]}}),
+            event('observation', 'observation', 4, data={'source_record': {'summary': 'Local observation'}}),
+            event('task', 'observation', 5, data={'source_table': 'tasks', 'source_record': {'goal': 'Local task'}}),
+            event('transcript', 'observation', 6, data={'source_kind': 'archive.transcript',
+                  'source_record': {'type': 'boundary', 'message': {'role': 'user', 'content': 'Prior context'}}}),
+        ]
+        bundle = {'manifest': {'agent': {'name': 'Synthetic agent'}}, 'events': events}
+        before = copy.deepcopy(bundle)
+        story = build_storyline(bundle, {})
+        eager = build_flow(bundle, {}, story, page_overview=True)
+        indexed = build_flow(bundle, {}, story, page_overview=True, indexed_presentation=True)
+        by_event = {item['id']: item for item in events}
+        for original, deferred in zip(eager['messages'], indexed['messages']):
+            self.assertNotIn('text', deferred)
+            self.assertNotIn('parameters', deferred)
+            restored = materialize_message_presentation(by_event[original['event_ids'][0]],
+                                                       dict(deferred), 'unknown')
+            self.assertEqual(restored['text'], original['text'])
+            expected = json.dumps(original['parameters'], ensure_ascii=False, indent=2) if original['parameters'] is not None else ''
+            self.assertEqual(restored['parameters_text'], expected)
+            deferred['text'] = original['text']
+            deferred['parameters'] = original['parameters']
+        self.assertEqual(indexed, eager)
+        self.assertEqual(bundle, before)
 
     def test_attempt_markers_require_response_evidence_and_observed_token_reuse(self):
         events = [
@@ -254,6 +288,11 @@ class FlowTests(unittest.TestCase):
         actors = {a['id']: a for a in view['actors']}
         names = [actors[m['actor_id']]['display_name'] for m in view['messages']]
         self.assertEqual(names, ['Worker 1', 'Worker 1', 'Worker 2', 'Worker 2', 'Worker 1', 'Worker 1'])
+        self.assertEqual(view['participants']['recorded_worker_slots'], 2)
+        self.assertEqual(view['participants']['worker_intent_sessions'], 3)
+        session_rows = {key: ids for lane in view['logical_storyline']['lanes']
+                        for key, ids in lane.get('worker_sessions', {}).items()}
+        self.assertIn('activity:tool2', session_rows['exp9-worker-i4'])
         # Conflicting recorded slot ownership must not silently pick a slot.
         rows.append(event('conflict', 'tool.start', 7, tool='Synthetic', data={'source_table': 'activity', 'source_record': {'worker': 'work#3', 'exploration_id': 9}, 'recording_metadata': {'session_id': 'exp9-worker-i2'}, 'arguments': {}}))
         view = build_flow(bundle, {}, build_storyline(bundle, {}))

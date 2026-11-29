@@ -134,8 +134,10 @@ the current annotations. **Download HTML** saves a standalone viewer. HTML
 supports offline review, while new description generation and persistent saves
 require the local service.
 
-Portable packages are bounded to **128 MiB**, with at most **5,000 rows per
-collection** for events, messages, actors, activities and lanes. Structure, text,
+Recording packages are bounded to **128 MiB**. Standalone HTML and the full
+analysis view support **5,000 rows per collection** for events, messages,
+actors, activities and lanes. The local service accepts **50,000 rows per main
+collection** and serves recordings over 1,000 events in pages of 1,000. Structure, text,
 attachment and adapter-specific limits also apply; these ceilings do not promise
 comfortable performance at every maximum. Larger native importer limits do not
 guarantee successful viewer export.

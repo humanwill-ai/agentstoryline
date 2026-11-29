@@ -2,14 +2,64 @@
 
 import math
 
+from adapters.registry import source_identity
+from web.storyline import _time
+
 
 MIN_IDLE_MS = 30_000
 COMPACT_IDLE_MS = 5_000
+_ACTIVITY_TIMESTAMP_BASES = {
+    'model.request': 'recorded_request_started_at',
+    'model.response': 'recorded_response_ended_at',
+    'tool.start': 'recorded_activity_observed_at',
+    'tool.end': 'recorded_activity_observed_at',
+}
 
 
 def _number(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
             and math.isfinite(value))
+
+
+def build_activity_window(bundle, *, origin_timestamp, duration_ms, time_mode):
+    """Locate the first and last observed Artex model or tool records."""
+    if (time_mode != 'recorded' or not _number(duration_ms)
+            or source_identity(bundle)['adapter_id'] != 'artex'):
+        return None
+    origin = _time(origin_timestamp)
+    if origin is None:
+        return None
+    first = last = None
+    for event in bundle.get('events', []):
+        kind = event.get('kind') if isinstance(event, dict) else None
+        basis = _ACTIVITY_TIMESTAMP_BASES.get(kind) if isinstance(kind, str) else None
+        if basis is None:
+            continue
+        data = event.get('data')
+        if not isinstance(data, dict) or data.get('timestamp_basis') != basis:
+            continue
+        stamp = _time(event.get('timestamp'))
+        if stamp is None or not isinstance(event.get('id'), str):
+            continue
+        endpoint = ((stamp - origin).total_seconds() * 1000, event['id'])
+        first = endpoint if first is None else min(first, endpoint)
+        last = endpoint if last is None else max(last, endpoint)
+    if first is None or not 0 <= first[0] < last[0] <= duration_ms:
+        return None
+    if max(first[0], duration_ms - last[0]) < MIN_IDLE_MS:
+        return None
+    return {'start_ms': first[0], 'end_ms': last[0],
+            'start_event_id': first[1], 'end_event_id': last[1]}
+
+
+def update_activity_window(bundle, flow):
+    """Recompute the alternate clock from source evidence for this flow."""
+    window = build_activity_window(bundle, origin_timestamp=flow.get('origin_timestamp'),
+                                   duration_ms=flow.get('duration_ms'), time_mode=flow.get('time_mode'))
+    if window is None:
+        flow.pop('activity_window', None)
+    else:
+        flow['activity_window'] = window
 
 
 def _unique(values):
@@ -27,10 +77,9 @@ def _activity_coverage(storyline, flow):
     events_by_activity = {}
 
     def unit(start, end, activity_ids=(), event_ids=()):
-        activity_ids, event_ids = _unique(activity_ids), _unique(event_ids)
         units.append({'start': max(0, start), 'end': max(0, end),
-                      'start_ids': activity_ids.copy(), 'end_ids': activity_ids.copy(),
-                      'start_event_ids': event_ids.copy(), 'end_event_ids': event_ids.copy()})
+                      'ids': dict.fromkeys(activity_ids),
+                      'event_ids': dict.fromkeys(event_ids)})
 
     def point(value, activity_ids=(), event_ids=()):
         if _number(value):
@@ -59,8 +108,8 @@ def _activity_coverage(storyline, flow):
         activity_id = message.get('activity_id')
         activity_ids = [activity_id] if isinstance(activity_id, str) else []
         event_ids = _unique(message.get('event_ids', []))
-        event_ids = _unique(event_ids + [event_id for aid in activity_ids
-                                         for event_id in events_by_activity.get(aid, [])])
+        event_ids += [event_id for aid in activity_ids
+                      for event_id in events_by_activity.get(aid, [])]
         point(message.get('offset_ms'), activity_ids, event_ids)
 
     edges = storyline.get('edges', [])
@@ -85,22 +134,24 @@ def _activity_coverage(storyline, flow):
     units.sort(key=lambda unit: (unit['start'], unit['end']))
     merged = []
     for unit in units:
+        # Keep insertion order within each endpoint and accumulate ties in place.
         if not merged or unit['start'] > merged[-1]['end']:
-            merged.append(unit.copy())
+            merged.append({'start': unit['start'], 'end': unit['end'],
+                           'start_ids': unit['ids'].copy(), 'end_ids': unit['ids'],
+                           'start_event_ids': unit['event_ids'].copy(),
+                           'end_event_ids': unit['event_ids']})
             continue
         current = merged[-1]
         if unit['start'] == current['start']:
-            current['start_ids'] = _unique(current['start_ids'] + unit['start_ids'])
-            current['start_event_ids'] = _unique(
-                current['start_event_ids'] + unit['start_event_ids'])
+            current['start_ids'].update(unit['ids'])
+            current['start_event_ids'].update(unit['event_ids'])
         if unit['end'] > current['end']:
             current['end'] = unit['end']
-            current['end_ids'] = unit['end_ids'].copy()
-            current['end_event_ids'] = unit['end_event_ids'].copy()
+            current['end_ids'] = unit['ids']
+            current['end_event_ids'] = unit['event_ids']
         elif unit['end'] == current['end']:
-            current['end_ids'] = _unique(current['end_ids'] + unit['end_ids'])
-            current['end_event_ids'] = _unique(
-                current['end_event_ids'] + unit['end_event_ids'])
+            current['end_ids'].update(unit['ids'])
+            current['end_event_ids'].update(unit['event_ids'])
     return merged
 
 
@@ -140,6 +191,22 @@ def build_story_axis(storyline, flow, *, min_idle_ms=MIN_IDLE_MS,
         base['segments'].append(_segment('recorded', 0, duration, 0, duration))
         return base
 
+    # A message timestamp occupies its point on the axis. If even those
+    # points alone leave no eligible gap, adding activities and edges cannot
+    # open one. Avoid assembling endpoint evidence for an unbroken segment.
+    offsets = sorted({point for message in (flow['messages'] if isinstance(flow.get('messages'), list) else ())
+                      if isinstance(message, dict)
+                      and _number(point := message.get('offset_ms')) and 0 <= point <= duration})
+    previous = 0
+    for point in (*offsets, duration):
+        gap = point - previous
+        if gap >= min_idle_ms and gap > compact_idle_ms:
+            break
+        previous = point
+    else:
+        base['segments'].append(_segment('recorded', 0, duration, 0, duration))
+        return base
+
     coverage = _activity_coverage(storyline, flow)
     coverage = [unit for unit in coverage if unit['start'] <= duration and unit['end'] >= 0]
     gaps = []
@@ -147,8 +214,8 @@ def build_story_axis(storyline, flow, *, min_idle_ms=MIN_IDLE_MS,
         start, end = min(duration, left['end']), min(duration, right['start'])
         if end - start < min_idle_ms or end - start <= compact_idle_ms:
             continue
-        boundary_activities = _unique(left['end_ids'] + right['start_ids'])
-        boundary_events = _unique(left['end_event_ids'] + right['start_event_ids'])
+        boundary_activities = list(left['end_ids'] | right['start_ids'])
+        boundary_events = list(left['end_event_ids'] | right['start_event_ids'])
         gaps.append({'start': start, 'end': end,
                      'boundary_activity_ids': boundary_activities,
                      'boundary_event_ids': boundary_events})

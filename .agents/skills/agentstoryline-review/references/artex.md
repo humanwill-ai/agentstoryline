@@ -1,0 +1,6 @@
+# Artex evidence guidance
+
+- Artex task and exploration objectives and attributable activity summaries, rationales, or tool-input descriptions can establish stated purpose. Tie scope and agency to the cited fields. Output prose, reused request history, and nearby records without a supplied link carry different evidentiary weight.
+- A tool-use record establishes a recorded request or attempt. A tool-result record establishes captured output. Use an explicitly linked prior invocation for continuity. Describe the result at the narrowest supported level. A completed helper call, a response status, and a model's claim can each coexist with an unresolved task objective.
+- Treat findings and knowledge records as source-reported claims. Corroborate any stronger outcome with supplied result evidence that demonstrates the exact claim. Use `unconfirmed` when the claim is useful to the timeline but the cited evidence cannot establish the outcome.
+- Keep routine model traffic, usage rows, and bookkeeping out of the milestone set. Prefer a recorded outcome that changes the assessment, a consequential shift to another line of investigation, or a blocker that closes off an approach. Attribute each claim to the proper task or exploration and preserve uncertainty when the available slice leaves the relationship unclear.

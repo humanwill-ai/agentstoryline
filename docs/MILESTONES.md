@@ -24,19 +24,31 @@ extension contract, not a claim that current OrcaRouter exports emit it or that
 it is part of the upstream standard. Other adapters must deliberately map their
 own structured outcome fields to the canonical contract.
 
-## Optional AI suggestions
+## Artex findings and worker sessions
 
-In **Improve descriptions**, enable **Suggest milestones (AI-inferred)** and
-choose the existing provider/API or offline-session workflow. The checkbox is
+On native import, each structured Artex finding row gets a red card anchored to its own
+recorded event. Click the card to inspect its evidence and source status. Two records
+with the same title retain separate IDs and times. Both Original and Explained views
+show them as playback reaches those records. Seeking backward removes later cards.
+The storyline marks a finding at its own timestamp even when it coincides with a
+longer tool call.
+
+The participant strip counts recorded Artex worker slots and intent sessions separately.
+Use **Expand sessions** on a worker lane to see its explicitly associated sessions.
+The parent lane retains activities for which the recording does not establish a session.
+
+## Optional milestone suggestions
+
+In **Improve descriptions**, enable **Suggest evidence-linked milestones** and
+choose the local evidence worker, Codex or API workflow. The checkbox is
 checked by default in the UI and can be unchecked. Generation can add up to three milestone suggestions per message
 or explicitly return none. Suggestions cite only supplied evidence and never
 choose an independent actor or timestamp. A source's success claim without
 corroborating results should be `unconfirmed`, not upgraded into proof.
 
-The UI labels suggestions **AI-inferred** and displays them in Explained mode.
-Original mode excludes AI suggestions. Click a card to inspect its source
-message and cited evidence. Playback and seeking reveal or remove cards with
-their messages.
+Explained mode displays generated cards with **Local rules** or **AI-inferred**
+provenance. Click a card to inspect its source message, generating method and
+cited evidence. Playback and seeking reveal or remove cards with their messages.
 
 Suggestions are stored with descriptions in fingerprint-bound annotation
 revisions, and included in portable recording export. The original recording
@@ -46,5 +58,5 @@ remain interpretations for the reviewer to assess.
 
 The CLI equivalent adds `--include-milestones` to `explanation-request`.
 No model call occurs when exporting a request. Generation through an API still
-requires the user's selected provider and credentials; the offline-session path
-uses the active session without separate provider calls.
+requires the user's selected provider and credentials. The bundled local evidence
+worker runs deterministic rules on bounded local context.

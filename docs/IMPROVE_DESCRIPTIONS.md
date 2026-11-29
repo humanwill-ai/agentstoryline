@@ -1,4 +1,4 @@
-# Improve descriptions: API setup and troubleshooting
+# Improve descriptions
 
 Improve descriptions adds short, evidence-linked explanations to the recording
 currently loaded in AgentStoryline. It can optionally suggest milestones. It
@@ -20,6 +20,38 @@ With Artex and OrcaRouter telemetry attached, choose **View → Story** first.
 The Improve descriptions button is disabled in **Model telemetry** and **Both**.
 Generation targets the Artex recording; its explanations also appear in Both.
 An independently imported Orca recording can use its own explanation workflow.
+
+## Review with a Codex session
+
+Choose **Offline / Codex session** in **Improve descriptions** and start the
+job. In the manual workflow, choose **Copy prompt** beside the Codex chat prompt,
+then paste it into Codex opened in this repository. The dialog confirms the copy
+and offers manual selection if clipboard access is unavailable. The prompt asks
+Codex to use `$agentstoryline-review` for the pending job. If more than one viewer
+session is pending, identify the one you want reviewed. Codex discovers the
+repository skill through `.agents/skills`. The skill also accepts a request-set
+file exported from the viewer and returns a response-set for offline import.
+
+To deliver a job to an existing Codex session, start the viewer with
+`--codex-thread SESSION`. Delivery, worker pickup and saved progress have separate
+status messages. The destination session must process the job before results
+appear in the viewer.
+
+The review covers the available targets across all requested batches. If you
+select **Suggest evidence-linked milestones**, the reviewer looks for consequential changes
+and evidence-backed results across that span. Descriptions retain the source
+recording's evidence references and milestones are inferred editorial picks.
+See the [offline review skill](../.agents/skills/agentstoryline-review/SKILL.md).
+
+For an entirely local rules-based review, start the viewer with
+`--offline-worker local` and select the connected local worker. For Artex
+recordings, this worker scans all selected batches for an HTTP response with
+a later matching access-log entry and for an explicit task completion result.
+It uses bounded previews of recognized result formats, so other recording
+formats and runs without those signals can have an empty milestone list.
+The selected cards describe what the captured evidence records. Local
+descriptions can include recognized tool names, recorded HTTP status and
+error markers, and supported finding titles.
 
 ## Configure an API provider
 
@@ -68,7 +100,7 @@ Keep **Scope → Missing descriptions only** for an initial pass. The preview
 shows eligible message count, batches and context size; it is not a price
 estimate. A recording can require multiple provider requests.
 
-**Suggest milestones (AI-inferred)** is checked by default; uncheck it for
+**Suggest evidence-linked milestones** is checked by default; uncheck it for
 descriptions only before clicking
 **Generate descriptions**. When generation completes, close the dialog and
 choose **Text → Explained**. The Original view remains available for comparison.
@@ -76,7 +108,7 @@ Milestone cards appear as their messages are revealed during playback or seeking
 AI milestones are visible only in Explained mode and may legitimately be absent
 when the recorded evidence does not support a suggestion.
 
-With Suggest milestones checked, **Missing descriptions only** also selects
+With Suggest evidence-linked milestones checked, **Missing descriptions only** also selects
 messages whose saved annotation has no milestone field, even if their description
 already exists. A previous assessment that returned an empty milestone list
 counts as completed. To reassess those messages, use **Optional details → Scope**
@@ -119,7 +151,7 @@ the enriched recording; the raw archive does not contain these annotations.
 | HTTP 429 | Check provider quota, rate limits and billing, then retry explicitly when appropriate. |
 | HTTP 400, invalid JSON or unsupported response | Check support for Chat Completions, JSON response mode and the request fields above; consider a compatible model or endpoint. |
 | Timed out | Each provider request has a 30-second timeout. Review connectivity/provider availability, then explicitly retry. |
-| No milestone cards after generation | Check that Suggest milestones was selected, Explained mode is active, and playback has reached the relevant messages. Generation does not guarantee milestones. |
+| No milestone cards after generation | Check that Suggest evidence-linked milestones was selected, Explained mode is active, and playback has reached the relevant messages. Generation does not guarantee milestones. |
 
 **Retry failed** reuses the service's stored generation configuration for pending
 targets. If you need to change the endpoint, model or key, start a new generation

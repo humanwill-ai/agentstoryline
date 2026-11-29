@@ -17,7 +17,7 @@ def node(script):
 class GenericMilestoneUITests(unittest.TestCase):
     def test_nonsecurity_outcomes_reveal_and_mode_provenance(self):
         message = {'id':'m','actor_id':'worker','kind':'model.response','event_ids':['e'], 'timestamp':'2026-01-01T00:00:00Z','milestones':[{'label':'Report export failed','outcome':'failure','event_ids':['e'],'provenance':'source_reported','basis':'explicit_source_outcome'}]}
-        script = helper('milestoneEntries') + '\nconst messages=' + json.dumps([message]) + ";const actionPairs=new Map(),annotations=new Map([['m',{milestones:[{label:'Draft awaits review',outcome:'unconfirmed',event_ids:['e']}]}]]);let textMode='original';const entityActor=m=>({id:m.actor_id}),ownerActor=entityActor;const original=milestoneEntries(messages),hidden=milestoneEntries([]);textMode='explained';const explained=milestoneEntries(messages);process.stdout.write(JSON.stringify({original,hidden,explained}));"
+        script = helper('isRulesAnnotation') + '\n' + helper('milestoneEntries') + '\nconst messages=' + json.dumps([message]) + ";const actionPairs=new Map(),annotations=new Map([['m',{milestones:[{label:'Draft awaits review',outcome:'unconfirmed',event_ids:['e']}]}]]);let textMode='original';const entityActor=m=>({id:m.actor_id}),ownerActor=entityActor;const original=milestoneEntries(messages),hidden=milestoneEntries([]);textMode='explained';const explained=milestoneEntries(messages);process.stdout.write(JSON.stringify({original,hidden,explained}));"
         data = node(script)
         self.assertEqual(data['hidden'], [])
         self.assertEqual([e['tag']['kind'] for e in data['original']], ['failure'])

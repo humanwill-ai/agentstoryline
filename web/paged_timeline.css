@@ -1,0 +1,197 @@
+#tf-flow .f-paged-timeline {
+  --f-paged-label: 130px;
+  --f-paged-gap: 8px;
+  --f-paged-edge: 0px;
+  --f-coverage-target: 26px;
+  position: relative;
+  box-sizing: border-box;
+  padding: 2px var(--f-paged-edge) 4px 0;
+}
+#tf-flow .f-paged-timeline-row {
+  display: grid;
+  grid-template-columns: var(--f-paged-label) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--f-paged-gap);
+  margin-bottom: 5px;
+}
+#tf-flow .f-paged-lane-label {
+  color: var(--f-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  padding-top: 6px;
+  overflow-wrap: anywhere;
+}
+#tf-flow .f-paged-timeline .f-paged-ruler { min-width: 0; z-index: auto; }
+#tf-flow .f-paged-ruler .f-story-handle { z-index: 8; }
+#tf-flow .f-paged-seekable .f-paged-ruler {
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+}
+#tf-flow .f-page-coverage {
+  display: grid;
+  grid-template-columns: var(--f-paged-label) minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--f-paged-gap);
+  margin: 2px 0 4px;
+}
+#tf-flow .f-coverage-caption {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-height: var(--f-coverage-target);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  gap: 0 6px;
+  color: var(--f-muted);
+  background: var(--f-surface);
+  padding-right: 4px;
+  font-size: 11px;
+  line-height: 1.15;
+}
+#tf-flow.f-spotlight .f-coverage-caption { background: var(--f-well); }
+#tf-flow .f-coverage-caption { font-weight: 600; }
+#tf-flow .f-coverage-details {
+  grid-column: 2;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding-top: 2px;
+}
+#tf-flow .f-coverage-count { color: var(--f-ink); font-size: 11px; line-height: 1.4; }
+#tf-flow .f-coverage-track {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: var(--f-coverage-target);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#tf-flow button.f-coverage-segment {
+  --f-coverage-ink: var(--f-muted);
+  --f-coverage-fill: var(--f-well);
+  --f-coverage-stroke: color-mix(in srgb, var(--f-muted) 65%, var(--f-well));
+  flex: 1 1 0;
+  min-width: 24px;
+  min-height: var(--f-coverage-target);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-color: var(--f-coverage-stroke);
+  border-radius: 0;
+  padding: 0 2px;
+  background: var(--f-coverage-fill);
+  color: var(--f-coverage-ink);
+  font: 600 11px/1.15 ui-monospace, monospace;
+  cursor: pointer;
+}
+#tf-flow .f-coverage-track[data-scale=time] {
+  background: var(--f-well);
+  border-radius: 4px;
+}
+#tf-flow .f-coverage-track[data-scale=time] button.f-coverage-segment {
+  position: absolute;
+  top: 0;
+  min-width: 0;
+  border-radius: 4px;
+}
+#tf-flow .f-coverage-track[data-scale=pages] button.f-coverage-segment + button.f-coverage-segment { border-inline-start-width: 0; }
+#tf-flow .f-coverage-track[data-scale=pages] button.f-coverage-segment:first-child { border-radius: 4px 0 0 4px; }
+#tf-flow .f-coverage-track[data-scale=pages] button.f-coverage-segment:last-child { border-start-end-radius: 4px; border-end-end-radius: 4px; }
+#tf-flow button.f-coverage-segment[data-state=loaded] {
+  --f-coverage-ink: var(--f-output-ink);
+  --f-coverage-fill: var(--f-output);
+  --f-coverage-stroke: color-mix(in srgb, var(--f-output-ink) 65%, var(--f-output));
+}
+#tf-flow button.f-coverage-segment:is([data-state=unloaded], [data-state=loading]) {
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--f-coverage-ink) 16%, transparent) 4px 6px);
+}
+#tf-flow button.f-coverage-segment[data-state=loading] {
+  --f-coverage-fill: var(--f-param);
+  --f-coverage-ink: var(--f-param-ink);
+  --f-coverage-stroke: var(--f-param-ink);
+  cursor: progress;
+}
+#tf-flow button.f-coverage-segment[data-state=error] {
+  --f-coverage-ink: var(--f-danger);
+  --f-coverage-fill: var(--f-danger-bg);
+  --f-coverage-stroke: var(--f-danger);
+  border-style: dashed;
+}
+#tf-flow button.f-coverage-segment[data-state=loaded] { cursor: default; }
+#tf-flow button.f-coverage-segment:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--f-coverage-ink) 10%, var(--f-coverage-fill));
+  outline: 2px solid var(--f-coverage-ink);
+  outline-offset: -3px;
+}
+#tf-flow .f-coverage-hint {
+  color: var(--f-muted);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+#tf-flow .f-paged-timeline .f-story-row > .f-story-lane-label { max-height: none; }
+#tf-flow .f-paged-timeline .f-story-lane-label .f-reference { display: block; }
+#tf-flow .f-paged-findings {
+  position: relative;
+  min-height: 28px;
+  background: var(--f-well);
+  border-radius: 4px;
+}
+#tf-flow .f-paged-findings > .f-source { display: block; padding: 6px; }
+#tf-flow button:is(.f-paged-finding, .f-paged-source-milestone, .f-paged-suggested-milestone) {
+  font-size: 11px;
+  min-height: 26px;
+  max-width: 20%;
+  padding: 3px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tf-flow button.f-paged-finding {
+  color: var(--f-danger);
+  background: var(--f-danger-bg);
+  border-color: var(--f-danger);
+}
+#tf-flow button.f-paged-source-milestone {
+  color: var(--f-output-ink);
+  background: var(--f-output);
+}
+#tf-flow button.f-paged-suggested-milestone {
+  color: var(--f-muted);
+  border-style: dashed;
+}
+#tf-flow .f-paged-findings button { position: absolute; z-index: 2; }
+#tf-flow .f-paged-findings .f-paged-align-right { transform: translateX(-100%); }
+#tf-flow button.f-paged-finding[aria-pressed=true] { outline: 2px solid var(--f-danger); outline-offset: 2px; }
+#tf-flow .f-paged-untimed { display: flex; flex-wrap: wrap; gap: 4px; }
+#tf-flow .f-paged-untimed button { max-width: 100%; }
+#tf-flow .f-paged-playhead {
+  top: 26px;
+  bottom: 4px;
+  right: var(--f-paged-edge);
+  left: calc(var(--f-paged-label) + var(--f-paged-gap));
+}
+#tf-flow .f-paged-timeline:not(.f-paged-seekable) .f-story-cursor {
+  pointer-events: none;
+}
+@media (max-width: 600px) {
+  #tf-flow .f-paged-timeline { --f-paged-label: 80px; }
+}
+@media (max-width: 560px) {
+  #tf-flow .f-paged-ticks .f-story-tick:not([data-edge]):nth-of-type(even) { visibility: hidden; }
+}
+#tf-flow .f-paged-ticks { z-index: 7; pointer-events: none; }
+#tf-flow .f-paged-ticks .f-story-break { pointer-events: auto; }
+
+#tf-flow.f-paged #story-viewport { max-height: 300px; }
+#tf-flow.f-paged #story-viewport:has(.f-page-coverage) { max-height: 356px; }
+#tf-flow .f-paged-ticks .f-story-break[data-compact=true] {
+  width: 17px;
+  font-size: 0 !important;
+  padding-inline: 1px !important;
+}
+#tf-flow .f-paged-ticks .f-story-break[data-compact=true]::before { margin: 0; }

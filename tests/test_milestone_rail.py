@@ -9,19 +9,24 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path(os.environ.get('TRACEFORGE_FLOW_JS', ROOT / 'web' / 'flow.js')).read_text()
 HELPERS = SOURCE[SOURCE.index('function milestoneEntries('):SOURCE.index('function render(notify=')]
+DISPLAY_CLOCK = SOURCE[SOURCE.index('function storylineDisplayClock('):SOURCE.index('function storyAxisFromFlow(')]
+RULES = SOURCE[SOURCE.index('function isRulesAnnotation('):SOURCE.index('function explanationFor(')]
 INSPECT_EVENT = SOURCE[SOURCE.index('function inspectEvent('):SOURCE.index('\n', SOURCE.index('function inspectEvent('))]
+NATIVE_EVENT = SOURCE[SOURCE.index('function appendNativeEvent('):SOURCE.index('\n}', SOURCE.index('function appendNativeEvent(')) + 2]
+NATIVE_EVENT = SOURCE[SOURCE.index('function appendNativeEvent('):SOURCE.index('function buildArchiveInventory(')]
 TELEMETRY = SOURCE[SOURCE.index('function appendTelemetryEvidence('):SOURCE.index('function messageStamp(')]
 OPEN = SOURCE[SOURCE.index('function open(title)'):SOURCE.index('\n', SOURCE.index('function open(title)'))]
 CLOSE = SOURCE[SOURCE.index("$('close').onclick="):SOURCE.index(";$('design').onchange", SOURCE.index("$('close').onclick="))]
 
 
 def evaluate(expression, rows, shown=None, pairs=None, **variables):
-    values = dict(messages=rows, shown=rows if shown is None else shown, pairs=pairs or [], textMode=variables.pop('textMode', 'original'), annotationRows=variables.pop('annotationRows', []), eventRows=variables.pop('eventRows', []), **variables)
+    values = dict(messages=rows, shown=rows if shown is None else shown, pairs=pairs or [], textMode=variables.pop('textMode', 'original'), annotationRows=variables.pop('annotationRows', []), eventRows=variables.pop('eventRows', []), observedActivityWindow=variables.pop('observedActivityWindow', None), **variables)
     script = '\n'.join('const ' + key + '=' + json.dumps(value) + ';' for key, value in values.items())
     script += '''
 let inspectorRefresh=null;
 const actionPairs=new Map(pairs),annotations=new Map(annotationRows),events=new Map(eventRows.map(e=>[e.id,e]));
 const p={},authoritative=p,story={edges:[]},artexRelationships=[];
+const clock=ms=>String(ms/1000)+'s';
 const ownerActor=m=>({id:m.owner_entity_id||m.entity_id||m.actor_id,avatar_kind:m.avatar_kind});
 const entityActor=m=>({id:m.entity_id||m.actor_id});
 const inspected=[];
@@ -39,7 +44,7 @@ const root={classList:classes()},rail={inert:false,setAttribute(){},removeAttrib
 const $=id=>({'milestone-list':host,milestones:rail,detail,'detail-body':detailBody,'detail-title':detailTitle,close}[id]||host);
 const timers=[];const setTimeout=fn=>timers.push(fn);
 '''
-    script += TELEMETRY + '\n' + INSPECT_EVENT + '\n' + HELPERS + '\n' + OPEN + '\n' + CLOSE + ';\nprocess.stdout.write(JSON.stringify(' + expression + '));'
+    script += '\n'.join((DISPLAY_CLOCK, TELEMETRY, NATIVE_EVENT, INSPECT_EVENT, RULES, HELPERS, OPEN, CLOSE)) + ';\nprocess.stdout.write(JSON.stringify(' + expression + '));'
     return json.loads(subprocess.check_output(['node', '-e', script], text=True))
 
 
@@ -51,6 +56,27 @@ def message(identifier, kind='tool.end', owner='worker:one', **fields):
 
 
 class MilestoneRailTests(unittest.TestCase):
+    def test_milestone_hover_keeps_exact_timestamp_and_both_clock_bases(self):
+        row = message('one', timestamp='2026-10-12T12:34:56.271+02:00', recorded_offset_ms=62000)
+        stamp = evaluate('(()=>{renderMilestones(shown);return host.children[0].children[4];})()', [row],
+                         observedActivityWindow={'start_ms': 60000, 'end_ms': 70000})
+        self.assertEqual(stamp['dateTime'], row['timestamp'])
+        self.assertEqual(stamp['title'], row['timestamp'] + ' · Activity elapsed 2s · Evidence elapsed 62s')
+
+    def test_saved_findings_follow_reveal_and_rewind(self):
+        name = 'Synthetic report visible without sign-in (GET /demo/report)'
+        findings = [message('message:artex.findings.' + str(number), kind='observation',
+                            title='Finding #' + str(number) + ' · high: ' + name,
+                            semantic_tags=[{'kind':'finding','label':name,'basis':'saved_finding_record_claim',
+                                            'event_ids':['artex.findings.' + str(number)]}]) for number in (1, 2)]
+        result = evaluate('(()=>{renderMilestones([]);const start=host.children.map(x=>x.dataset.messageId).filter(Boolean);renderMilestones(messages.slice(0,1));const first=host.children.map(x=>x.dataset.messageId).filter(Boolean);renderMilestones(messages);const both=host.children.map(x=>({id:x.dataset.messageId,kind:x.dataset.kind,label:x.children[1]?.text,badge:x.children[3]?.text}));renderMilestones(messages.slice(0,1));const rewind=host.children.map(x=>x.dataset.messageId).filter(Boolean);return {start,first,both,rewind};})()', findings)
+        self.assertEqual(result['start'], [])
+        self.assertEqual(result['first'], ['message:artex.findings.1'])
+        self.assertEqual([row['id'] for row in result['both']], ['message:artex.findings.1', 'message:artex.findings.2'])
+        self.assertTrue(all(row['kind'] == 'finding' and row['badge'] == '⚠ Finding' for row in result['both']))
+        self.assertTrue(all('pending' not in row['label'] for row in result['both']))
+        self.assertEqual(result['rewind'], ['message:artex.findings.1'])
+
     def test_only_visible_markers_are_projected(self):
         call = message('call', kind='tool.start', semantic_tags=[])
         result = message('result')
@@ -166,6 +192,20 @@ class MilestoneRailTests(unittest.TestCase):
         self.assertEqual(rendered,{'label':'Draft awaits review','provenance':'AI-inferred','outcome':'? Unconfirmed','detail':'AI-inferred milestone · verify against evidence'})
         original=evaluate('(()=>{renderMilestones(shown);return host.children.map(x=>x.className);})()',[row],annotationRows=[['one',annotation]])
         self.assertEqual(original,['f-milestone-empty'])
+
+    def test_saved_rules_milestone_labels_both_card_and_provenance(self):
+        row = message('one', semantic_tags=[])
+        provenance = {'method': 'offline-development-worker', 'provider': 'agentstoryline-local',
+                      'model': 'agentstoryline-local-rules-v1'}
+        annotation = {'provenance': provenance, 'milestones': [
+            {'label': 'Corroborating log entry observed', 'outcome': 'success', 'event_ids': ['event:one']}]}
+        result = evaluate("""(()=>{
+          renderMilestones(shown);
+          const card=host.children[0];card.click();
+          return [card.children[2].text,detailBody.children[0].text,detailBody.children[0].value.generation];
+        })()""", [row], textMode='explained', annotationRows=[['one', annotation]])
+        self.assertEqual(result, ['Local rules', 'Local rules milestone · verify against evidence', provenance])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -106,17 +106,29 @@ def main(argv=None):
     viewer.add_argument("source", nargs="+", help="One recording, or multiple OrcaRouter .orca/.orca.zip files for a combined view. Portable JSON, Artex export, OrcaReplay directory/.orca/.orca.zip/plain tar, Codex rollout JSONL, or OTLP JSON; content selects the format")
     viewer.add_argument("--state-dir", default="work/explanations")
     viewer.add_argument("--port", type=int, default=0)
+    for local_viewer in (viewer, explain_serve):
+        worker = local_viewer.add_mutually_exclusive_group()
+        worker.add_argument("--offline-worker", choices=("local", "codex"),
+                            help="Connect local evidence rules or an opt-in Codex CLI worker")
+        worker.add_argument("--codex-thread", help="Notify a specific existing Codex session on queue")
+    from analysis.explanation_jobs import add_job_commands
+    add_job_commands(commands)
     args = parser.parse_args(argv)
     try:
         if args.command == "viewer":
             from web.viewer_import import normalize_source, normalize_orca_collection
-            from analysis.explanation_service import serve
-            _package, recording = (normalize_source(args.source[0], args.state_dir) if len(args.source) == 1
+            from analysis.explanation_service import ExplanationService, serve
+            package, _ = (normalize_source(args.source[0], args.state_dir) if len(args.source) == 1
                                    else normalize_orca_collection(args.source, args.state_dir))
-            serve(recording, args.state_dir, args.port)
+            service = ExplanationService(package, args.state_dir)
+            del package
+            serve(service, args.state_dir, args.port, offline_worker=args.offline_worker, codex_thread=args.codex_thread)
         elif args.command == "explanation-serve":
             from analysis.explanation_service import serve
-            serve(args.recording, args.state_dir, args.port)
+            serve(args.recording, args.state_dir, args.port, offline_worker=args.offline_worker, codex_thread=args.codex_thread)
+        elif args.command == "explanation-jobs":
+            from analysis.explanation_jobs import job_command
+            print(json.dumps(job_command(args), indent=2))
         elif args.command == "explanation-request":
             from analysis.explanation_workflow import export_explanation_request
             print(json.dumps(export_explanation_request(args.recording, args.output, message_ids=args.message_id, model=args.model, include_milestones=args.include_milestones), indent=2))

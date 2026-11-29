@@ -34,10 +34,10 @@ class ViewerV1ControlsTests(unittest.TestCase):
         self.assertIn('/api/import-native', JS)
         helper = JS[JS.index('function nativeImportFiles('):JS.index('function initialize(')]
         script = helper + r"""
-const limit=32*1024*1024,results=[];
+const limit=32*1024*1024,singleLimit=64*1024*1024,results=[];
 function check(files,kind){try{results.push(nativeImportFiles(files,kind).length);}catch{results.push('rejected');}}
-check([{name:'single.tar',size:limit}],'artex');
-check([{name:'single.tar',size:limit+1}],'artex');
+check([{name:'single.tar',size:singleLimit}],'artex');
+check([{name:'single.tar',size:singleLimit+1}],'artex');
 check([{name:'first.orca',size:limit-1},{name:'second.orca',size:1}],'orcareplay');
 check([{name:'first.orca',size:limit},{name:'second.orca',size:1}],'orcareplay');
 check([{name:'first.orca',size:1},{name:'second.orca',size:1}],'artex');
@@ -47,7 +47,8 @@ process.stdout.write(JSON.stringify(results));
         result=subprocess.check_output(['node','-e',script],text=True)
         self.assertEqual(json.loads(result),[1,'rejected',2,'rejected','rejected','rejected'])
         self.assertIn('const files=nativeImportFiles(selectedFiles,',JS)
-        self.assertIn('source_base64:btoa(binary)', JS)
+        self.assertIn("'Content-Type':'application/octet-stream'", JS)
+        self.assertIn('},body:file}', JS)
         self.assertIn('python3 agentstoryline.py viewer /path/to/recording', JS)
         self.assertIn('\\.jsonl', JS)
         self.assertIn('.jsonl', HTML)

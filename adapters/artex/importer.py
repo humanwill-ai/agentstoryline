@@ -16,7 +16,7 @@ import tempfile
 import threading
 
 
-MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 4096
 MAX_ROWS = 50000
@@ -96,7 +96,7 @@ def _read(path):
         raise ArtexImportError(f"cannot read source file: {path.name}") from exc
 
 
-def _archive(path, inventory=None):
+def _archive(path, inventory=None, *, manifest_only=False):
     """Inspect without extracting; optional installed zstd only decompresses stdin."""
     # File is opened without following symlinks. The compressed input is bounded.
     raw = _read(path)
@@ -143,7 +143,7 @@ def _archive(path, inventory=None):
                     size += member.size
                     if member.size < 0 or member.size > MAX_FILE_BYTES or size > MAX_ARCHIVE_BYTES:
                         raise ArtexImportError("archive exceeds import size limits")
-                    if member.isfile():
+                    if member.isfile() and (not manifest_only or name == "manifest.json"):
                         with archive.extractfile(member) as content:
                             files[name] = content.read(MAX_FILE_BYTES + 1)
                         if inventory is not None:
@@ -285,7 +285,7 @@ def _model_identity(metadata):
     return None
 
 
-def _convert(snapshot, llm_rows, artifacts, files=None):
+def _convert(snapshot, llm_rows, artifacts, files=None, *, model_event_sink=None, archive_inventory=None):
     task_id = _identity(snapshot.get("task_id"))
     run_id = "artex-task-" + task_id
     exported_at = _time(snapshot.get("created_at"))
@@ -389,7 +389,17 @@ def _convert(snapshot, llm_rows, artifacts, files=None):
                 target.setdefault(item["call_id"], []).append(item)
 
     histories = []
+    pending_models = []
+
+    def release_models():
+        if model_event_sink is not None:
+            for model_event in pending_models:
+                replacement = model_event_sink(model_event)
+                model_event["data"] = replacement
+        pending_models.clear()
+
     for row in llm_rows:
+        release_models()
         if row.get("task_id") not in (None, "", task_id, snapshot["task_id"]):
             raise ArtexImportError("LLM row belongs to a different task")
         source_id = _identity(row.get("id"))
@@ -426,6 +436,7 @@ def _convert(snapshot, llm_rows, artifacts, files=None):
             res_data["correlation_basis"] = "same_source_row_with_conflicting_mixed_timestamp_bases"
         res = event(base + ".response", "model.response", res_stamp, res_data,
                     call_id=base, **({} if mixed_reverse else {"parent_id": req["id"], "evidence_refs": [req["id"]]}))
+        pending_models.extend((req, res))
         model_id = req_capture.get("model_call_id") if req_capture else None
         if (isinstance(model_id, str) and model_id and res_capture and
                 model_id == res_capture.get("model_call_id") and
@@ -470,6 +481,8 @@ def _convert(snapshot, llm_rows, artifacts, files=None):
                               "message_index": mi, "block_index": bi, "block": block,
                               "timestamp_basis": "first_observed_in_this_request_not_execution"}, **fields)
                 histories.append(item)
+
+    release_models()
 
     # Transcript UUID parent chains describe recorded history, not execution
     # dependencies. Compaction can repeat messages; every row stays an observation.
@@ -572,7 +585,7 @@ def _convert(snapshot, llm_rows, artifacts, files=None):
                 "artifact_refs": artifacts,
                 "source": {"adapter": "artex", "task_id": snapshot["task_id"],
                            "exported_at": exported_at,
-                           "archive_inventory": [_inventory_entry(name, raw) for name, raw in sorted((files or {}).items())],
+                           "archive_inventory": archive_inventory if archive_inventory is not None else [_inventory_entry(name, raw) for name, raw in sorted((files or {}).items())],
                            "transcript_import": {"semantics": "observations_only", "files": len(transcript_files)}}}
     extra_metadata = sorted(set(snapshot) - {"task_id", "created_at", "tables", "format_version", "data_counts", "streamed_tables", "recording_export"})
     if extra_metadata:
@@ -622,6 +635,16 @@ def import_artex(source, destination):
     source: extracted snapshot directory, snapshot JSON, or native .tar.zst/.tar.
     destination must not already exist. No source/database/archive lifecycle writes.
     """
+    bundle, _ = _import_artex(source, destination)
+    return bundle
+
+
+def import_artex_for_viewer(source, destination, write_events):
+    """Import into unpublished viewer staging using its private event storage."""
+    return _import_artex(source, destination, write_events=write_events)
+
+
+def _import_artex(source, destination, *, write_events=None):
     source = Path(source).absolute()
     destination = Path(destination).absolute()
     if source.is_symlink():
@@ -693,17 +716,26 @@ def import_artex(source, destination):
             target = staging / "artifacts" / "artex" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
-        (staging / "manifest.json").write_text(json.dumps(bundle["manifest"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        with (staging / "events.jsonl").open("w", encoding="utf-8") as output:
-            for item in bundle["events"]:
-                output.write(json.dumps(item, ensure_ascii=False) + "\n")
-        from core.bundle import BundleValidationError, load_bundle
+        from core.bundle import BundleValidationError, load_bundle, validate_bundle
+        storage = None
         try:
-            verified = load_bundle(staging)
-        except BundleValidationError as exc:
+            manifest_json = json.dumps(bundle["manifest"], indent=2, ensure_ascii=False,
+                                       allow_nan=write_events is None)
+            (staging / "manifest.json").write_text(manifest_json + "\n", encoding="utf-8")
+            if write_events is None:
+                with (staging / "events.jsonl").open("w", encoding="utf-8") as output:
+                    for item in bundle["events"]:
+                        output.write(json.dumps(item, ensure_ascii=False) + "\n")
+                verified = load_bundle(staging)
+            else:
+                verified = validate_bundle(bundle, artifact_root=staging)
+                storage = write_events(staging, verified["events"])
+        except (ValueError, RecursionError) as exc:
+            if write_events is None and not isinstance(exc, BundleValidationError):
+                raise
             raise ArtexImportError(f"converted source violates bundle contract: {exc}") from exc
         try:
             _publish_new(staging, destination)
         except OSError as exc:
             raise ArtexImportError("cannot publish new bundle; destination may exist or publication failed") from exc
-    return verified
+    return verified, storage

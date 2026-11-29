@@ -37,6 +37,8 @@ Review the **Telemetry match preview**, then choose **Apply**. Selecting files p
 
 *Review the match counts before applying the optional attachment. The four files remain separately attributable sessions.*
 
+If an older compact recording prompts for re-import, open the original Artex archive in the updated viewer and attach the OrcaRouter files again. Keep the old portable if it contains saved descriptions or milestones. Re-importing creates a new recording fingerprint. The updated importer preserves fingerprints of the full request and response content before shortening the display text, so its attachment can also be checked when the exported recording is opened on another machine.
+
 ## 3. Compare the three views
 
 Use the **View** selector after applying the attachment.

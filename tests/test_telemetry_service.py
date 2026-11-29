@@ -50,6 +50,27 @@ class TelemetryServiceTests(unittest.TestCase):
         replacement = self.service.prepare_telemetry(self.upload)
         self.assertTrue(replacement['replacing'])
 
+    def test_compact_native_match_survives_detached_reopen(self):
+        from web.viewer_import import normalize_source
+
+        stamp = '2026-10-18T10:00:00Z'
+        source = self.root / 'synthetic-artex.json'
+        source.write_text(json.dumps({'format_version': 3, 'created_at': stamp, 'task_id': 42,
+            'tables': {'llm_records': [{'id': 1, 'ts': stamp, 'model': 'fixture-model',
+                'raw_request': json.dumps({'messages': [{'role': 'user', 'content': 'Read the local fixture.'}],
+                                           'padding': 'x' * 600})}]}}))
+        with patch('web.viewer_import.NATIVE_INLINE_BYTES', 1):
+            native, _ = normalize_source(source.resolve(), self.root / 'state')
+        service = ExplanationService(native, self.root / 'state')
+        preview = service.prepare_telemetry(dict(self.upload, recording_id=service.recording_id))
+        self.assertEqual(preview['summary']['matched_exchanges'], 1)
+        service.apply_telemetry(preview)
+        exported = self.root / 'detached.json'
+        exported.write_text(json.dumps(service.package))
+        detached = ExplanationService(exported, self.root / 'empty-state')
+        self.assertIsNone(detached.artifacts.receipt)
+        self.assertEqual(detached.package['payload']['telemetry'], service.package['payload']['telemetry'])
+
     def test_stale_cancel_and_invalid_do_not_mutate(self):
         original = copy.deepcopy(self.service.package)
         preview = self.service.prepare_telemetry(self.upload)

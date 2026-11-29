@@ -122,6 +122,7 @@ const duration=10000,position=10000,clock=value=>String(value),playing=false,sto
 const storyViewport={clientWidth:1138,scrollLeft:0};
 const storyGeometry=()=>({label:138,width:(parseFloat(storyHost.style.width)||1138)-138}),storyFraction=()=>1,setStoryScroll=value=>{storyViewport.scrollLeft=Math.max(0,value);};
 const storyDisplayDuration=()=>10000,storyRecordedAt=value=>value,storyDisplayAt=value=>value;
+const activeStoryWindow=()=>null,observedActivityWindow=null,storyClock=value=>clock(value);
 const storyAxisFraction=value=>Math.max(0,Math.min(1,(value??0)/10000)),storyAxisSpan=(start,end)=>Math.max(0,end-start),storyIdleBreaks=[];
 let storyZoom=1,storyDrag=null;
 let storyLaneMode='logical',storyAxisMode='condensed',dependencySvg=null,allDependencies=true,selectedActivity=null;

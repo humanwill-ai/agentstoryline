@@ -87,6 +87,10 @@
 #tf-flow .f-story-break::after{content:"";position:absolute;pointer-events:none;z-index:-1;left:50%;top:100%;width:10px;height:var(--f-story-break-height,27px);transform:translateX(-50%);opacity:.55;background:repeating-linear-gradient(135deg,transparent 0 3px,var(--f-muted) 3px 4px,transparent 4px 7px)}
 #tf-flow .f-story-break:hover{background:var(--f-raised)!important}
 #tf-flow .f-story-break:focus-visible{z-index:8}
+#tf-flow .f-story-tick[data-activity-boundary=start]{transform:translateX(4px);visibility:visible}
+#tf-flow .f-story-tick[data-activity-boundary=end]{transform:translateX(calc(-100% - 4px));visibility:visible}
+#tf-flow .f-story-break[data-compact=true]{padding-inline:3px!important}
+#tf-flow .f-story-break[data-compact=true]::before{margin:0}
 #tf-flow .f-sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
 #tf-flow .f-story-row{align-items:center;margin-top:5px}
 #tf-flow .f-story-name{font-size:11px;color:var(--f-muted)}
@@ -263,6 +267,8 @@ body{margin:0;padding:20px;background:#101713;color-scheme:light dark}#tf-flow{m
 #tf-flow .f-story-point.f-story-marked .f-story-marker-caption{left:39px}
 #tf-flow .f-story-point.f-point-end.f-story-marked .f-story-marker{left:auto;right:0}
 #tf-flow .f-story-point.f-point-end.f-story-marked .f-story-marker-caption{left:auto;right:39px}
+#tf-flow .f-story-marked[data-finding=true] .f-story-marker{color:var(--f-danger)}
+#tf-flow .f-story-marked[data-finding=true] .f-story-marker-caption{display:block!important;max-width:260px;color:var(--f-danger);border:1px solid var(--f-danger);background:var(--f-danger-bg)}
 
 /* Compact action cards retain a single logical owner and reveal exact data on demand. */
 #tf-flow .f-chat-mode{margin-left:auto}
@@ -392,6 +398,9 @@ body{margin:0;padding:20px;background:#101713;color-scheme:light dark}#tf-flow{m
 #tf-flow .f-milestone-label{grid-column:1/-1;font-size:13px;line-height:1.3;overflow-wrap:anywhere}
 #tf-flow .f-milestone-badge{justify-self:start;font-size:10px;line-height:14px;border-radius:20px;padding:2px 6px;background:var(--f-output);color:var(--f-output-ink)}
 #tf-flow .f-milestone-card[data-kind=danger] .f-milestone-badge{background:var(--f-danger-bg);color:var(--f-danger)}
+#tf-flow .f-milestone-card[data-kind=finding]{border-color:var(--f-danger);background:var(--f-danger-bg)}
+#tf-flow .f-milestone-card[data-kind=finding] .f-milestone-label,#tf-flow .f-milestone-card[data-kind=finding] .f-milestone-badge{color:var(--f-danger)}
+#tf-flow .f-milestone-card[data-kind=finding] .f-milestone-badge{background:var(--f-raised)}
 #tf-flow .f-milestone-time{justify-self:end;min-width:0;font:10px/1.3 ui-monospace,monospace;color:var(--f-muted);overflow-wrap:anywhere}
 @media(min-width:980px){
   #tf-flow.f-has-detail .f-workspace{max-width:none;grid-template-columns:200px minmax(300px,1.35fr) minmax(280px,1fr)}
@@ -423,6 +432,8 @@ body{margin:0;padding:20px;background:#101713;color-scheme:light dark}#tf-flow{m
 .f-explanation-panel{color-scheme:light dark;background:light-dark(#fff,#17211b);color:light-dark(#223026,#e5eee6);border-color:light-dark(#d7e2d5,#314235)}.f-explanation-panel .f-detail-top{display:flex;align-items:center;justify-content:space-between;gap:16px}.f-explanation-panel button,.f-explanation-panel input,.f-explanation-panel select{background:light-dark(#f4f7f3,#121b15);color:inherit;border-color:light-dark(#d7e2d5,#314235)}.f-explanation-panel small,.f-explanation-panel .f-source{color:light-dark(#5f6d62,#a5b6a9);font-size:11px}.f-explanation-panel .f-primary{background:light-dark(#416f14,#b9e780);color:light-dark(#fff,#101713);border-color:transparent}.f-explanation-panel progress{accent-color:#416f14}body:has(#tf-flow.f-spotlight) .f-explanation-panel{color-scheme:dark;background:#15222e;color:#edf8fa;border-color:#304858}body:has(#tf-flow.f-spotlight) .f-explanation-panel button,body:has(#tf-flow.f-spotlight) .f-explanation-panel input,body:has(#tf-flow.f-spotlight) .f-explanation-panel select{background:#0e1722;border-color:#304858}body:has(#tf-flow.f-spotlight) .f-explanation-panel small,body:has(#tf-flow.f-spotlight) .f-explanation-panel .f-source{color:#afc3ce}body:has(#tf-flow.f-spotlight) .f-explanation-panel .f-primary{background:#b6ff57;color:#080e16}body:has(#tf-flow.f-spotlight) .f-explanation-panel progress{accent-color:#b6ff57}
 
 .f-explanation-panel [hidden]{display:none!important}.f-explanation-panel #explanation-api-fields{display:contents}.f-explanation-panel #explanation-offline-help{line-height:1.55}
+.f-explanation-panel #explanation-chat-prompt{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:0 0 14px}
+.f-explanation-panel #explanation-copy-prompt{padding:3px 8px;font-size:12px}
 
 .f-explanation-panel #explanation-api-fields{display:grid;margin:14px 0}.f-explanation-choice{display:grid;gap:5px;margin:16px 0}.f-explanation-choice select{padding:9px;border:1px solid #cbd5e1;border-radius:6px;font:inherit}.f-explanation-panel #explanation-options{border-top:1px solid #92a18e55;margin-top:18px;padding-top:12px}.f-explanation-panel summary{cursor:pointer}.f-explanation-panel #explanation-options>div,.f-explanation-panel #explanation-options>details{margin-top:14px}
 
@@ -490,3 +501,14 @@ body{margin:0;padding:20px;background:#101713;color-scheme:light dark}#tf-flow{m
 #tf-flow.f-both-correlations .f-story-clip.f-correlation-selected{outline:2px solid #c98a35;outline-offset:2px;box-shadow:0 0 8px #c98a3533}
 
 .f-explanation-panel .f-explanation-checkbox{display:flex;align-items:center;justify-content:flex-start;gap:8px;cursor:pointer}.f-explanation-panel .f-explanation-checkbox input[type="checkbox"]{flex:0 0 16px;width:16px;height:16px;min-width:16px;margin:0;padding:0;accent-color:var(--f-lime,#69a92d)}.f-explanation-panel .f-explanation-checkbox span{line-height:1.4}
+
+#tf-flow .f-paging-link {
+  color: var(--f-text);
+  text-underline-offset: 3px;
+}
+
+/* Body-level import feedback remains visible while the viewer is rebuilt. */
+#native-import-progress{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:10000;width:min(520px,calc(100vw - 48px));box-sizing:border-box;padding:16px 20px;border:1px solid #79954a;border-radius:10px;background:#182017;color:#f2f5ed;box-shadow:0 6px 30px #0006;font:14px/1.5 system-ui,sans-serif}
+#native-import-progress[hidden]{display:none}
+#native-import-progress progress{display:block;width:100%;height:12px;accent-color:#a1cb68}
+#native-import-progress p{margin:8px 0 0;overflow-wrap:anywhere}

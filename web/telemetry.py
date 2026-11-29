@@ -291,6 +291,7 @@ def build_telemetry_views(payload):
         if lane.get('kind') != 'model': lane['label'] += ' · Orca only'
 
     both = {'flow': deepcopy(payload['flow']), 'storyline': deepcopy(payload['storyline']), 'telemetry_view_mode':'both'}
+    both['flow'].pop('activity_window', None)
     origin = min(_time(both['storyline']['origin_timestamp']), _time(extra['storyline']['origin_timestamp']))
     _shift(both, origin); _shift(extra, origin)
     # Stable time ordering is a review convention, never a causal edge.

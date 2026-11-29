@@ -63,8 +63,10 @@ class ExplanationProfile:
 
     @property
     def instructions(self):
-        return ('Artex activity fields can describe explicit agent purposes. Usage records are bookkeeping. '
-                'Tool outputs and model responses describe recorded content, not proof of execution or success.'
+        return ('Artex task and exploration objectives, attributable activity fields, and tool input may state purpose. '
+                'Treat tool use as a recorded request or attempt and tool results as captured output. '
+                'Use only supplied explicit links to connect an invocation and a result. Findings and knowledge rows '
+                'are source-reported claims. Usage rows are bookkeeping. Scope outcomes to what the cited result shows.'
                 if self.adapter_id == 'artex' else
                 'Conservative generic evidence view: gateway/model results do not establish agent intent. '
                 'Do not infer a purpose from response descriptions, summaries, or returned tool content. '
@@ -107,6 +109,10 @@ class ExplanationProfile:
         result = {k: redact(event[k]) for k in ('id', 'sequence', 'kind', 'tool') if k in event}
         record = _dict(data.get('source_record'))
         result['recorded_fields'] = {k: _short(record[k]) for k in ('summary', 'objective', 'description', 'rationale') if k in record} if self.adapter_id == 'artex' else {}
+        if self.adapter_id == 'artex':
+            for key, value in (('source_table', data.get('source_table')), ('source_record_kind', record.get('kind'))):
+                if isinstance(value, str):
+                    result[key] = _short(value)
         if self.adapter_id == 'artex' and isinstance(record.get('detail'), (str, dict, list)):
             result['recorded_detail'] = _short(record['detail'])
         for key in ('arguments', 'result', 'response'):

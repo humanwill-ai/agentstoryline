@@ -52,5 +52,5 @@ check([{name:'one.orca',size:1}], 'orcareplay');check([{name:'one.orca',size:1},
         self.assertIn('renderMilestones(shown)',SOURCE)
         self.assertIn('lane.activities.filter(matchesSession)',SOURCE)
         self.assertIn("input.multiple=button.dataset.importKind==='orcareplay'",SOURCE)
-        self.assertIn("uploads.length>1?{files:uploads}:uploads[0]",SOURCE)
+        self.assertIn("explanationRequest('/api/import-native',{files:uploads})",SOURCE)
         self.assertIn("section('Source session',e.data.source_session)",SOURCE)

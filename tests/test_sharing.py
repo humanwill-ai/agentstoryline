@@ -33,6 +33,30 @@ def package():
 
 
 class SharingTests(unittest.TestCase):
+    def test_source_matching_evidence_and_rendered_copies_are_omitted(self):
+        value = package()
+        p = value['payload']
+        evidence = {'version': 1, 'exchanges': [{'request_id': 'synthetic-request-canary',
+                    'messages_sha256': 'b' * 64, 'body_sha256': 'c' * 64}]}
+        p['bundle']['manifest']['extensions'] = {'telemetry_match_evidence': evidence,
+                                                'retained_note': 'Synthetic note'}
+        p['manifest_text'] = json.dumps(p['bundle']['manifest'])
+        p['narrative']['manifest_copy'] = json.dumps(p['bundle']['manifest'])
+        p['explanations']['bundle_sha256'] = recording_fingerprint(p['bundle'])
+        before = copy.deepcopy(value)
+        result = prepare_share(value)
+        self.assertEqual(value, before)
+        shared = result['package']
+        serialized = json.dumps(shared)
+        for item in ('telemetry_match_evidence', 'synthetic-request-canary', 'b' * 64, 'c' * 64):
+            self.assertNotIn(item, serialized)
+            self.assertNotIn(item, json.dumps(result['report']))
+        manifest = shared['payload']['bundle']['manifest']
+        self.assertEqual(manifest['extensions']['retained_note'], 'Synthetic note')
+        self.assertEqual(json.loads(shared['payload']['manifest_text']), manifest)
+        validate_explanations(shared['payload']['bundle'], shared['payload']['flow'],
+                              shared['payload']['explanations'])
+
     def test_every_duplicate_and_encoded_evidence_redacted_without_mutation(self):
         original = package()
         before = copy.deepcopy(original)

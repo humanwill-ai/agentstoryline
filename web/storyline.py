@@ -4,6 +4,7 @@ from copy import deepcopy
 from urllib.parse import urlsplit
 
 from analysis.correlations import build_orca_correlations
+from adapters.registry import source_identity
 
 
 def _dict(value):
@@ -20,8 +21,24 @@ def _time(value):
         return None
 
 
+def _finding_label(data):
+    """Describe a saved finding as a claim, without promoting its status."""
+    if data.get('source_table') != 'findings':
+        return None
+    record = _dict(data.get('source_record'))
+    name = record.get('name')
+    if not record:
+        return None
+    clean = lambda value, limit: ' '.join(str(value).split())[:limit]
+    number = record.get('id')
+    identifier = ' #' + clean(number, 16) if isinstance(number, (int, str)) and not isinstance(number, bool) else ''
+    severity = clean(record.get('severity') or 'severity unknown', 24)
+    title = clean(name, 140) if isinstance(name, str) else ''
+    return 'Finding' + identifier + ' · ' + severity + (': ' + title if title else '')
 
-def _label(event, paired):
+
+
+def _label(event, paired, adapter_id=None):
     kind = event.get('kind', 'observation')
     data = _dict(event.get('data'))
     if paired and kind == 'model.request':
@@ -44,6 +61,9 @@ def _label(event, paired):
                 pass
         return str(event.get('tool') or kind)
     if kind == 'observation' and isinstance(data.get('source_table'), str):
+        finding = _finding_label(data) if adapter_id == 'artex' else None
+        if finding:
+            return finding
         table = data['source_table']
         return {'tasks': 'Task record', 'task': 'Task record', 'nodes': 'Node record', 'node': 'Node record'}.get(table, table + ' record')
     return str(event.get('tool') or kind)
@@ -57,6 +77,7 @@ def build_storyline(bundle, narrative):
     """
     bundle, narrative = _dict(bundle), _dict(narrative)
     manifest = _dict(bundle.get('manifest'))
+    adapter_id = source_identity(bundle)['adapter_id']
     events = [e for e in bundle.get('events', []) if isinstance(e, dict) and isinstance(e.get('id'), str)]
     stamps = {e['id']: _time(e.get('timestamp')) for e in events}
     known = [t for t in stamps.values() if t is not None]
@@ -155,7 +176,7 @@ def build_storyline(bundle, narrative):
             activity_notes.append('No unambiguous recorded counterpart; no duration inferred.')
         else:
             timing = 'instant' if start is not None else 'unknown'
-        a = {'id': 'activity:' + first['id'], 'label': _label(first, bool(pair)), 'kind': kind, 'category': category, 'lane_id': lane(first), 'start_ms': start, 'end_ms': end, 'event_ids': [m['id'] for m in members], 'timing': timing, 'notes': activity_notes}
+        a = {'id': 'activity:' + first['id'], 'label': _label(first, bool(pair), adapter_id), 'kind': kind, 'category': category, 'lane_id': lane(first), 'start_ms': start, 'end_ms': end, 'event_ids': [m['id'] for m in members], 'timing': timing, 'notes': activity_notes}
         activities.append(a)
         for m in members:
             event_activity[m['id']] = a
@@ -208,7 +229,7 @@ def build_storyline(bundle, narrative):
     if any(t is None for t in stamps.values()):
         notes.append('Some event timestamps are unknown; sequence order is not elapsed time.')
     result = {'version': '1', 'origin_timestamp': origin.isoformat().replace('+00:00', 'Z') if origin else None, 'duration_ms': max((offset(e['id']) for e in events if offset(e['id']) is not None), default=0), 'lanes': lanes, 'activities': activities, 'edges': edges, 'chapters': chapters, 'correlations': correlations, 'notes': notes}
-    return add_artex_relationships(bundle, result)
+    return _project_artex_relationships(bundle, result)
 
 
 def add_artex_relationships(bundle, storyline):
@@ -217,10 +238,15 @@ def add_artex_relationships(bundle, storyline):
     Existing runtime dependencies and canonical bundle records are untouched.
     Rebuilding is idempotent and ignores saved relationship derivations.
     """
-    from analysis.artex_relationships import build_artex_relationships
     if _dict(_dict(bundle.get('manifest')).get('source')).get('adapter') != 'artex':
         return storyline
-    result = deepcopy(storyline)
+    return _project_artex_relationships(bundle, deepcopy(storyline))
+
+
+def _project_artex_relationships(bundle, result):
+    from analysis.artex_relationships import build_artex_relationships
+    if _dict(_dict(bundle.get('manifest')).get('source')).get('adapter') != 'artex':
+        return result
     relationships = build_artex_relationships(bundle)
     result['artex_relationships'] = relationships
     result['edges'] = [edge for edge in result.get('edges', []) if edge.get('kind') != 'artex_relationship']

@@ -9,7 +9,7 @@ import threading
 import uuid
 
 from analysis.explanation_profiles import profile_for, redact
-from analysis.explanations import recording_fingerprint, validate_explanations
+from analysis.explanations import recording_fingerprint, validate_explanations, validate_indexed_explanations
 
 _LOCK = threading.RLock()
 
@@ -50,6 +50,18 @@ class AnnotationStore:
             if not path.exists():
                 return None
             return validate_explanations(bundle, flow, json.loads(path.read_text(encoding='utf-8')))
+
+    def load_indexed(self, reader, manifest):
+        """Load saved captions without hydrating complete native event bodies."""
+        from web.native_cache import VerifiedDiskRecording
+        if not isinstance(reader, VerifiedDiskRecording):
+            raise TypeError('indexed annotations require a verified native reader')
+        with _LOCK:
+            path = self.state_dir / 'annotations' / reader.recording_id / 'current.json'
+            if not path.exists():
+                return None
+            document = json.loads(path.read_text(encoding='utf-8'))
+            return validate_indexed_explanations(reader, manifest, document)
 
     def _save(self, bundle, flow, document):
         document = validate_explanations(bundle, flow, document)

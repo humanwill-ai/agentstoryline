@@ -41,7 +41,9 @@ class ExplanationControlsTests(unittest.TestCase):
         self.assertNotIn('sessionStorage',SOURCE)
         self.assertIn("'X-TraceForge-Token':explanationService.token",SOURCE)
         self.assertIn('JSON.stringify({...body,recording_id:explanationService.recording_id})',SOURCE)
-        self.assertIn('{recording_json:rawFileText}',SOURCE)
+        self.assertIn("(explanationService&&/\\.json$/i.test(file.name))",SOURCE)
+        self.assertIn("'X-TraceForge-Recording-Id':identity",SOURCE)
+        self.assertIn('body:file',SOURCE)
         self.assertIn("return response.text()",SOURCE)
         self.assertIn("$('explanation-key').value='';",SOURCE)
         self.assertIn("clone.querySelector('#tf-flow').replaceWith(template.cloneNode(true))",SOURCE)
@@ -62,7 +64,9 @@ class ExplanationControlsTests(unittest.TestCase):
         self.assertNotIn('reset(',probe)
         self.assertNotIn("'/api/recording'",probe)
         self.assertIn('bindExplanationService()',probe)
-        self.assertIn("const synchronized=validatePackage(await explanationRequest('/api/recording'))",SOURCE)
+        route=SOURCE[SOURCE.index('async function openNativeRecording('):SOURCE.index('function setupImportPicker(')]
+        self.assertLess(route.index('registered.paged'), route.index("explanationRequest('/api/recording')"))
+        self.assertIn("reset(value.payload,value.attachments",route)
         self.assertIn("explanationRequest('/api/attachments',{attachments:next})",SOURCE)
         self.assertIn("clone.querySelector('#explanation-panel').replaceWith(explanationTemplate.cloneNode(true))",SOURCE)
 
@@ -102,7 +106,7 @@ let calls=0;const explanationRequest=()=>++calls===1?new Promise(resolve=>{resol
         self.assertNotIn('explanationTargets(',preview)
         self.assertIn('explanationPreviewPending||!explanationPreview?.targets',SOURCE)
         self.assertIn('checkExplanationBinding(state)',SOURCE)
-        self.assertIn('explanationService.recording_id=registered.recording_id',SOURCE)
+        self.assertIn('service.recording_id=registered.recording_id',SOURCE)
 
     def test_explicit_action_and_offline_help(self):
         html=(ROOT/'web/flow.html').read_text()

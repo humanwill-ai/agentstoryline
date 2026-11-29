@@ -64,7 +64,18 @@ class ExplanationFrontendTests(unittest.TestCase):
 
     def test_coverage_counts_disjoint_visible_fallbacks(self):
         rows=[{'id':'ai','description':{'text':'also recorded'}},{'id':'recorded','description':{'text':'recorded'}},{'id':'raw'},{'id':'hidden','bookkeeping':True,'description':{'text':'hidden'}}]
-        self.assertEqual(evaluate("explanationCoverage(rows,new Map([['ai',{}],['hidden',{}]]))",rows=rows),{'ai':1,'recorded':1,'original':1,'bookkeeping':1})
+        self.assertEqual(evaluate("explanationCoverage(rows,new Map([['ai',{}],['hidden',{}]]))",rows=rows),{'ai':1,'rules':0,'recorded':1,'original':1,'bookkeeping':1})
+
+    def test_rules_annotation_has_distinct_coverage_and_summary(self):
+        expression = """(()=>{
+          const message={id:'example'};
+          const annotations=new Map([[message.id,{text:'Recorded observation.',provenance:{
+            method:'offline-development-worker',provider:'agentstoryline-local',model:'agentstoryline-local-rules-v1'
+          }}]]);
+          return [explanationFor(message,annotations).label,explanationCoverage([message],annotations)];
+        })()"""
+        self.assertEqual(evaluate(expression),
+                         ['Local evidence summary', {'ai':0,'rules':1,'recorded':0,'original':0,'bookkeeping':0}])
 
     def test_switch_is_separate_and_preserves_playback(self):
         html=(ROOT/'web/flow.html').read_text()

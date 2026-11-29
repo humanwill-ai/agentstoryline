@@ -12,7 +12,7 @@ from web.storyline import build_storyline
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'web' / 'flow.js').read_text()
-HELPERS = SOURCE[SOURCE.index('function deriveChatEntities('):SOURCE.index('const chatIdentity=')]
+HELPERS = SOURCE[SOURCE.index('function deriveChatEntities('):SOURCE.index('function participantPresentation(')]
 
 
 def evaluate(expression, **variables):

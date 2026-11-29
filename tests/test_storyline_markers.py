@@ -19,7 +19,7 @@ class StorylineMarkerTests(unittest.TestCase):
         script = r'''
 const assert=require('node:assert/strict');
 class Element {
-  constructor(text='',cls='') {this.children=[];this.text=text;this.className=cls;this.style={};this.dataset={};this.attributes={};}
+  constructor(text='',cls='') {this.children=[];this.text=text;this.className=cls;this.style={setProperty(name,value){this[name]=value;}};this.dataset={};this.attributes={};}
   get classList() {return {
     contains:name=>this.className.split(' ').includes(name),
     add:name=>{if(!this.classList.contains(name))this.className+=' '+name;},
@@ -39,6 +39,7 @@ class Element {
 }
 const document={createTextNode:text=>new Element(text)};
 const n=(tag,text,cls)=>new Element(text,cls);
+const btn=(text,onclick,cls)=>Object.assign(n('button',text,cls),{onclick});
 const activities=[
   {id:'token',label:'Token result',category:'tool',timing:'instant',start_ms:1000,end_ms:1000},
   {id:'request',label:'Document request',category:'tool',timing:'interval',start_ms:4500,end_ms:4800},
@@ -62,6 +63,10 @@ const storyDisplayDuration=()=>10000,storyRecordedAt=value=>value,storyDisplayAt
 const storyAxisFraction=value=>Math.max(0,Math.min(1,(value??0)/10000)),storyAxisSpan=(start,end)=>Math.max(0,end-start),storyIdleBreaks=[];
 const setStoryScroll=value=>{storyViewport.scrollLeft=Math.max(0,value);};
 const clock=value=>String(value),$=()=>null,drawDependencies=()=>{};
+let windowForTest=null;
+const activeStoryWindow=()=>storyAxisMode==='condensed'?windowForTest:null;
+const storyClock=value=>!activeStoryWindow()?clock(value):value<windowForTest.start_ms?'Before activity':
+  value>windowForTest.end_ms?'After activity':clock(value-windowForTest.start_ms);
 let storyZoom=1,storyAxisMode='condensed';
 '''
         # This marker harness renders Story with no telemetry attachment.
@@ -74,7 +79,7 @@ for(const [i,a] of activities.entries()){
   clip.dataset.id=a.id;clip.style.left=(a.start_ms??a.end_ms)/story.duration_ms*100+'%';
   clip.style.top=i===3?'27px':'0px';
   clip.title=a.label+' · '+a.category+' · '+a.timing;
-  markStoryClip(clip,a);track.append(clip);
+  markStoryClip(clip,a,messages);track.append(clip);
 }
 const clips=track.querySelectorAll('.f-story-clip'),anchors=clips.map(c=>[c.style.left,c.style.top]);
 function check(){
@@ -105,5 +110,23 @@ sizeStory(1);check();
 assert.ok(clips[1].classList.contains('f-story-point'),'Fit restores its point representation');
 assert.deepEqual(clips.map(c=>c.title),titles,'redraws must not duplicate marker descriptions');
 assert.equal(clips[1].querySelector('.f-story-marker').textContent,'⚠ 💡');
+windowForTest={start_ms:2000,end_ms:8000};
+storyIdleBreaks.push({recorded_start_ms:1600,recorded_end_ms:2000});
+sizeStory();check();
+const activityTicks=ticks.querySelectorAll('.f-story-tick');
+const startTick=activityTicks.find(tick=>tick.textContent==='0');
+const endTick=activityTicks.find(tick=>tick.textContent==='6000');
+assert.equal(startTick.style.left,'20%');
+assert.equal(startTick.dataset.activityBoundary,'start');
+assert.equal(endTick.title,'Evidence elapsed 8000');
+assert.equal(endTick.dataset.activityBoundary,'end');
+assert.equal(activityTicks.filter(tick=>tick.textContent==='Before activity').length,1);
+assert.ok(!activityTicks.some(tick=>tick.textContent==='500'),'regular tick yields to nearby activity boundary');
+const breakButton=ticks.querySelector('.f-story-break');
+assert.equal(breakButton.dataset.compact,'true');
+assert.equal(breakButton.textContent,'');
+assert.match(breakButton.attributes['aria-label'],/Collapsed interval from 1600 to 2000/);
+storyAxisMode='recorded';sizeStory();check();
+assert.equal(ticks.querySelectorAll('.f-story-tick').at(-1).textContent,'10000');
 '''
         subprocess.run(['node', '-e', script], check=True, text=True, capture_output=True)

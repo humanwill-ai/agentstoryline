@@ -5,7 +5,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from web.storyline import _dict, _time
+from web.storyline import _dict, _time, _finding_label
+from web.time_axis import update_activity_window
 from analysis.explanation_profiles import profile_for
 from analysis.milestones import source_reported_milestones
 from adapters.registry import source_identity
@@ -44,6 +45,8 @@ def _observation_preview(data):
         return label + (' · ' + str(role) if role else '') + (': ' + content[:400] + ('… [preview truncated]' if len(content) > 400 else '') if content else '; inspect the original transcript row.')
     fields = []
     for field in _OBSERVATION_PREVIEW_FIELDS:
+        if data.get('source_table') == 'findings' and field == 'status':
+            continue
         value = record.get(field)
         if value is None or value == '':
             continue
@@ -154,6 +157,11 @@ def _semantic_tags(event, disclosed_tokens, denied_baselines, calls, adapter_id)
     """Conservative presentation classifications, scoped to individual events."""
     data, tags = _dict(event.get('data')), []
     kind = event.get('kind')
+    if kind == 'observation' and adapter_id == 'artex':
+        label = _finding_label(data)
+        if label:
+            return [{'kind': 'finding', 'label': label, 'basis': 'saved_finding_record_claim',
+                     'event_ids': [event['id']], 'scope': 'individual_observation'}]
     if kind not in ('tool.start', 'tool.end') or str(data.get('source_kind', '')).startswith('request.history.'):
         return tags
     def tag(code, label, basis, refs=None):
@@ -250,6 +258,7 @@ def _logical_activity_groups(storyline, assignments, entities, events, adapter_i
             'activity': activity, 'label': label(activity, primary[eid], data, row),
             'anchor': anchor, 'extent': end if interval else anchor,
             'order': order, 'context': [],
+            'finding': adapter_id == 'artex' and data.get('source_table') == 'findings',
         })
 
     for activity, eid in usage:
@@ -272,7 +281,8 @@ def _logical_activity_groups(storyline, assignments, entities, events, adapter_i
         entries.sort(key=lambda item: (item['anchor'] is None, item['anchor'] or 0, item['order']))
         clusters = []
         for item in entries:
-            if (clusters and item['anchor'] is not None and clusters[-1]['end'] is not None
+            if (clusters and not item['finding'] and not clusters[-1]['items'][0]['finding']
+                    and item['anchor'] is not None and clusters[-1]['end'] is not None
                     and clusters[-1]['start'] <= item['anchor'] < clusters[-1]['end']):
                 clusters[-1]['items'].append(item)
                 clusters[-1]['end'] = max(clusters[-1]['end'], item['extent'])
@@ -418,7 +428,7 @@ def _logical_presentation(messages, actors, events, storyline, agent_name, adapt
         identity = {'model': recorded_model, 'provider': recorded_provider,
                     'profile': profile if declared else None, 'basis': model_basis}
         if not recorded_model and not declared:
-            identity['unknown_source_actor'] = next((m['actor_id'] for m in messages if event['id'] in m['event_ids']), None)
+            identity['unknown_source_actor'] = messages_by_event.get(event['id'], {}).get('actor_id')
         result = entity('model', identity, shown, basis=model_basis, model=recorded_model,
                         provider=provider, recorded_provider=recorded_provider,
                         provider_basis='recorded_provider' if recorded_provider else 'model_family_display' if provider else 'unavailable',
@@ -430,10 +440,13 @@ def _logical_presentation(messages, actors, events, storyline, agent_name, adapt
     def attach(item, message):
         for field, values in [('event_ids', message['event_ids']), ('source_lane_ids', [message.get('lane_id')])]:
             for value in values:
-                if value and value not in item[field]:
+                seen = attached.setdefault((item['id'], field), set())
+                if value and value not in seen:
+                    seen.add(value)
                     item[field].append(value)
 
     owners = {}
+    attached = {}
     for message in messages:
         actor = by_actor[message['actor_id']]
         event = by_event[message['event_ids'][0]]
@@ -558,7 +571,78 @@ def _logical_presentation(messages, actors, events, storyline, agent_name, adapt
                       'basis': 'presentation_grouping_source_storyline_retained'}
 
 
-def build_flow(bundle, narrative, storyline):
+def _event_presentation(event, adapter_id, *, indexed_presentation=False):
+    """Render card evidence only; global relationships are assigned separately."""
+    data = _dict(event.get('data'))
+    kind = event.get('kind', 'observation')
+    history = str(data.get('source_kind', '')).startswith('request.history.')
+    role = 'model' if kind == 'model.response' else 'tool' if kind == 'tool.end' else 'source'
+
+    def task_input(data):
+        table = data.get('source_table')
+        fields = ('goal',) if table in ('tasks', 'task') else (
+            ('description', 'goal') if adapter_id == 'artex' and table in ('explorations', 'exploration') else ())
+        record = _dict(data.get('source_record'))
+        return next((record[field] for field in fields
+                     if isinstance(record.get(field), str) and record[field].strip()), None)
+
+    parameters = None
+    title = {'model.request': 'Model request', 'model.response': 'Model response', 'tool.start': 'Tool call', 'tool.end': 'Tool result'}.get(kind, 'Recorded observation')
+    if kind == 'model.request':
+        request = _dict(data.get('request'))
+        prior = request.get('messages')
+        tools = request.get('tools') if isinstance(request.get('tools'), list) else request.get('tool_definitions')
+        prior_label = str(len(prior)) + ' prior messages' if isinstance(prior, list) else 'message count unavailable'
+        tool_label = str(len(tools)) + ' tools' if isinstance(tools, list) else 'tool count unavailable'
+        text = 'Recorded request · ' + prior_label + ' · ' + tool_label
+    elif kind == 'model.response':
+        text = _response_preview(data.get('response'))
+    elif kind == 'tool.start':
+        parameters = data.get('arguments') if indexed_presentation else copy.deepcopy(data.get('arguments'))
+        proposal = data.get('execution_status') == 'proposal_only_not_execution'
+        title = 'Tool proposal' if proposal else title
+        text = ('Proposed tool (execution not established): ' if proposal else 'Invocation requested: ') + str(event.get('tool') or '(tool name not recorded)')
+    elif kind == 'tool.end':
+        text = '' if indexed_presentation else _text(data.get('result'))
+    elif adapter_id == 'orcareplay':
+        source_kind = str(data.get('source_kind') or kind)
+        title = {'run.start': 'Run start', 'run.end': 'Run end',
+                 'fs.snapshot': 'Filesystem snapshot metadata', 'fs.change': 'Filesystem change'}.get(source_kind, 'Source event: ' + source_kind)
+        content = data.get('content')
+        if isinstance(content, dict):
+            preview = next((content[field] for field in ('label', 'name', 'description', 'summary', 'text', 'status')
+                            if isinstance(content.get(field), str) and content[field].strip()), '')
+        else:
+            preview = _text(content)
+        text = title + (': ' + preview if preview else ' · inspect original evidence.')
+    elif task_input(data) is not None:
+        kind, title, role = 'task.input', 'Original task request', 'task'
+        text = task_input(data)
+    else:
+        title = (_finding_label(data) if adapter_id == 'artex' else None) or str(data.get('source_table') or 'Source') + ' record'
+        text = _observation_preview(data)
+    if data.get('source_kind') == 'archive.transcript':
+        kind = 'context'
+        title = 'Transcript boundary (context)' if _dict(data.get('source_record')).get('type') == 'boundary' else 'Transcript history (context)'
+    if history:
+        kind, title = 'context', 'Recorded request history (context)'
+        text = _text(data.get('block', data))
+        parameters = data.get('block') if indexed_presentation else copy.deepcopy(data.get('block'))
+    if event.get('tool'):
+        title += ': ' + str(event['tool'])
+    return kind, title, role, text, parameters
+
+
+def materialize_message_presentation(event, message, adapter_id):
+    """Restore deferred page fields without rebuilding global semantics."""
+    _, _, _, text, parameters = _event_presentation(event, adapter_id)
+    message['text'] = text
+    message['parameters_text'] = (json.dumps(parameters, ensure_ascii=False, indent=2)
+                                  if parameters is not None else '')
+    return message
+
+
+def build_flow(bundle, narrative, storyline, *, page_overview=False, indexed_presentation=False):
     """Return explicit event messages, with request history attached as context.
 
     Event sequence is authoritative display order. Only storyline's evidence-
@@ -576,6 +660,8 @@ def build_flow(bundle, narrative, storyline):
     actors, actor_ids = [], {}
     actor_records = {}
     messages, histories = [], []
+    overview_requests = ({event['id'] for event in events if event.get('kind') == 'model.request'}
+                         if page_overview else set())
     disclosed_tokens = {}
     denied_baselines = {}
     session_semantics = {}
@@ -594,18 +680,6 @@ def build_flow(bundle, narrative, storyline):
     if len(orca_run_keys) == 1:
         agent_name = 'Orca run ' + next(iter(orca_run_keys))
 
-    def task_input(data):
-        """Return only source fields whose recorded schema identifies task input."""
-        table = data.get('source_table')
-        record = _dict(data.get('source_record'))
-        fields = ('goal',) if table in ('tasks', 'task') else (
-            ('description', 'goal') if adapter_id == 'artex' and table in ('explorations', 'exploration') else ()
-        )
-        for field in fields:
-            value = record.get(field)
-            if isinstance(value, str) and value.strip():
-                return value
-        return None
     # Artex sessions identify intents, whereas work#N identifies a scheduler
     # slot. Only explicit activity/session records may connect the two.
     artex_sessions = {}
@@ -614,7 +688,8 @@ def build_flow(bundle, narrative, storyline):
             data = _dict(event.get('data'))
             record, meta = _dict(data.get('source_record')), _dict(data.get('recording_metadata'))
             worker, session = record.get('worker'), meta.get('session_id')
-            if data.get('source_table') == 'activity' and isinstance(worker, str) and re.fullmatch(r'work#\d+', worker) and session:
+            if (data.get('source_table') == 'activity' and isinstance(worker, str)
+                    and re.fullmatch(r'work#\d+', worker) and isinstance(session, str) and session.strip()):
                 scope = record.get('exploration_id')
                 if scope is not None:
                     artex_sessions.setdefault(str(session), set()).add('artex:exp' + str(scope) + ':' + worker)
@@ -659,55 +734,19 @@ def build_flow(bundle, narrative, storyline):
         activity = activities.get(event['id'], {})
         history = str(data.get('source_kind', '')).startswith('request.history.')
         role = 'model' if kind == 'model.response' else 'tool' if kind == 'tool.end' else 'source'
-        parameters = None
-        title = {'model.request': 'Model request', 'model.response': 'Model response', 'tool.start': 'Tool call', 'tool.end': 'Tool result'}.get(kind, 'Recorded observation')
-        if kind == 'model.request':
-            request = _dict(data.get('request'))
-            prior = request.get('messages')
-            tools = request.get('tools') if isinstance(request.get('tools'), list) else request.get('tool_definitions')
-            prior_label = str(len(prior)) + ' prior messages' if isinstance(prior, list) else 'message count unavailable'
-            tool_label = str(len(tools)) + ' tools' if isinstance(tools, list) else 'tool count unavailable'
-            text = 'Recorded request · ' + prior_label + ' · ' + tool_label
-        elif kind == 'model.response':
-            text = _response_preview(data.get('response'))
-        elif kind == 'tool.start':
-            parameters = copy.deepcopy(data.get('arguments'))
-            proposal = data.get('execution_status') == 'proposal_only_not_execution'
-            title = 'Tool proposal' if proposal else title
-            text = ('Proposed tool (execution not established): ' if proposal else 'Invocation requested: ') + str(event.get('tool') or '(tool name not recorded)')
-        elif kind == 'tool.end':
-            text = _text(data.get('result'))
-        elif adapter_id == 'orcareplay':
-            source_kind = str(data.get('source_kind') or kind)
-            title = {'run.start': 'Run start', 'run.end': 'Run end',
-                     'fs.snapshot': 'Filesystem snapshot metadata', 'fs.change': 'Filesystem change'}.get(source_kind, 'Source event: ' + source_kind)
-            content = data.get('content')
-            if isinstance(content, dict):
-                preview = next((content[field] for field in ('label', 'name', 'description', 'summary', 'text', 'status')
-                                if isinstance(content.get(field), str) and content[field].strip()), '')
-            else:
-                preview = _text(content)
-            text = title + (': ' + preview if preview else ' · inspect original evidence.')
-        elif task_input(data) is not None:
-            kind, title, role = 'task.input', 'Original task request', 'task'
-            text = task_input(data)
-        else:
-            title = str(data.get('source_table') or 'Source') + ' record'
-            text = _observation_preview(data)
-        if data.get('source_kind') == 'archive.transcript':
-            kind = 'context'
-            title = 'Transcript boundary (context)' if _dict(data.get('source_record')).get('type') == 'boundary' else 'Transcript history (context)'
-        if history:
-            kind, title = 'context', 'Recorded request history (context)'
-            text = _text(data.get('block', data))
-            parameters = copy.deepcopy(data.get('block'))
-        if event.get('tool'):
-            title += ': ' + str(event['tool'])
+        if history and event.get('parent_id') in overview_requests:
+            # This block belongs to a recorded request's detail panel. It has its
+            # own event ID and remains seekable. Preserve actor attribution even
+            # though paged cards never embed the parent's request history.
+            actor(event, role)
+            continue
+        kind, title, role, text, parameters = _event_presentation(
+            event, adapter_id, indexed_presentation=indexed_presentation)
         semantic_scope = session_semantics.setdefault(_session_id(event), ({}, {})) if adapter_id == 'orcareplay' else (disclosed_tokens, denied_baselines)
         message = {'id': 'message:' + event['id'], 'event_ids': [event['id']],
                    'activity_id': activity.get('id'), 'lane_id': activity.get('lane_id'),
                    'actor_id': actor(event, role), 'kind': kind, 'title': title, 'text': text,
-                   'parameters': parameters, 'parameters_text': json.dumps(parameters, ensure_ascii=False, indent=2) if parameters is not None else '', 'timestamp': event.get('timestamp'), 'offset_ms': None,
+                   'parameters': parameters, 'parameters_text': json.dumps(parameters, ensure_ascii=False, indent=2) if parameters is not None and not page_overview else '', 'timestamp': event.get('timestamp'), 'offset_ms': None,
                    'timing_basis': data.get('timestamp_basis') or ('recorded_timestamp' if _time(event.get('timestamp')) else 'unknown'),
                    'provenance': 'observed', 'text_basis': 'presentation_summary' if kind in ('model.request', 'model.response', 'observation', 'tool.start') else 'recorded_content', 'context': [], 'call_id': event.get('call_id'),
                    'dependencies': copy.deepcopy(event.get('dependencies', [])),
@@ -727,7 +766,7 @@ def build_flow(bundle, narrative, storyline):
         hidden_reason = _compact_hidden_reason(event, message, adapter_id)
         if hidden_reason:
             message.update(compact_hidden=True, compact_hidden_basis=hidden_reason)
-        if kind == 'model.request':
+        if kind == 'model.request' and not page_overview:
             request = _dict(data.get('request'))
             for field in ('system', 'messages'):
                 if field in request:
@@ -907,10 +946,47 @@ def build_flow(bundle, narrative, storyline):
         else:
             message['playback_timing_basis'] = 'recorded_timestamp'
     entities, logical_storyline = _logical_presentation(messages, actors, events, storyline, agent_name, adapter_id)
-    return {'version': '1', 'title': 'Artex recorded playback' if adapter_id == 'artex' else agent_name + ' recorded flow', 'messages': messages, 'actors': actors, 'participants': participants,
+    if adapter_id == 'artex':
+        worker_lanes = {entity['identity']: entity['id'] for entity in entities if entity['kind'] == 'worker'}
+        lanes_by_id = {lane['id']: lane for lane in logical_storyline['lanes']}
+        sessions_by_lane = {}
+        for session_id, owners in artex_sessions.items():
+            if len(owners) != 1:
+                continue
+            lane_id = worker_lanes.get(next(iter(owners)))
+            if lane_id in lanes_by_id:
+                sessions_by_lane.setdefault(lane_id, {})[session_id] = []
+        for activity in storyline.get('activities', []):
+            lane_id = logical_storyline['activity_lanes'].get(activity['id'])
+            session_map = sessions_by_lane.get(lane_id)
+            if not session_map:
+                continue
+            recorded_ids = set()
+            for eid in activity['event_ids']:
+                if eid in order:
+                    meta = _dict(_dict(events[order[eid]].get('data')).get('recording_metadata'))
+                    session = meta.get('session_id')
+                    if isinstance(session, str) and session.strip():
+                        recorded_ids.add(session)
+            if len(recorded_ids) == 1:
+                session_id = next(iter(recorded_ids))
+                if session_id in session_map:
+                    session_map[session_id].append(activity['id'])
+        for lane_id, session_map in sessions_by_lane.items():
+            lanes_by_id[lane_id]['worker_sessions'] = session_map
+        slots = [identity for identity in worker_lanes if re.fullmatch(r'artex:exp[^:]+:work#\d+', identity)]
+        participants['recorded_worker_slots'] = len(slots)
+        participants['worker_intent_sessions'] = sum(len(sessions) for sessions in sessions_by_lane.values())
+    flow = {'version': '1', 'title': 'Artex recorded playback' if adapter_id == 'artex' else agent_name + ' recorded flow', 'messages': messages, 'actors': actors, 'participants': participants,
             'entities': entities, 'logical_storyline': logical_storyline, 'collection': copy.deepcopy(collection),
             'correlations': copy.deepcopy(storyline.get('correlations', {})),
             'duration_ms': max((m['offset_ms'] for m in messages), default=0),
             'time_mode': 'recorded' if recorded else 'review_sequence', 'notes': list(dict.fromkeys(notes)),
             'origin_timestamp': storyline.get('origin_timestamp'),
             'chapters': copy.deepcopy(storyline.get('chapters', []))}
+    update_activity_window(bundle, flow)
+    if indexed_presentation:
+        for message in messages:
+            message.pop('text', None)
+            message.pop('parameters', None)
+    return flow

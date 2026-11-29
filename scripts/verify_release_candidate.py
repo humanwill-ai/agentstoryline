@@ -31,6 +31,7 @@ REQUIRED_RELEASE_FILES = frozenset({
     "docs/RELEASE_COMMANDS.md", "docs/RELEASE_NOTES_V0_1.md",
     "docs/PUBLICATION_CHECKLIST.md", "scripts/verify_release_candidate.py",
     "agentstoryline_version.py", "docs/ORCAREPLAY_ADAPTER.md",
+    "docs/RELEASE_NOTES_V0_2.md", "docs/RELEASE_NOTES_V0_3.md",
     "adapters/orcareplay/__init__.py", "adapters/orcareplay/importer.py",
     "adapters/orcareplay/bounded_zip.py",
     "examples/experimental-orcareplay.tar", "examples/experimental-orcareplay.orca.zip", "tests/test_orcareplay_examples.py",
@@ -42,13 +43,23 @@ _MANIFEST_KEYS = {
 }
 
 
-def _safe_path(name):
+# Only these reviewed files may cross the otherwise forbidden .agents boundary.
+# Ancestors are admitted for inventory traversal, never as manifest file paths.
+_REVIEW_SKILL_DIRECTORIES = frozenset(
+    parent.as_posix() for name in builder.REVIEW_SKILL_FILES
+    for parent in PurePosixPath(name).parents if parent != PurePosixPath(".")
+)
+
+
+def _safe_path(name, *, directory=False):
     if not isinstance(name, str) or not name:
         raise ValueError("manifest paths must be nonempty strings")
     path = PurePosixPath(name)
     if (path.is_absolute() or path.as_posix() != name or ".." in path.parts
             or "\\" in name or "\x00" in name
-            or any(part in builder.FORBIDDEN_PARTS for part in path.parts)
+            or (name not in builder.REVIEW_SKILL_FILES
+                and not (directory and name in _REVIEW_SKILL_DIRECTORIES)
+                and any(part in builder.FORBIDDEN_PARTS for part in path.parts))
             or path.name in builder.FORBIDDEN_NAMES or path.name.startswith(".env")
             or "mixkit" in name.lower()
             or path.suffix.lower() in {".key", ".pem", ".pyc", ".pyo", ".wav"}):
@@ -82,8 +93,8 @@ def _inventory(root):
         with os.scandir(directory) as entries:
             for entry in entries:
                 name = Path(entry.path).relative_to(root).as_posix()
-                _safe_path(name)
                 mode = entry.stat(follow_symlinks=False).st_mode
+                _safe_path(name, directory=stat.S_ISDIR(mode))
                 if stat.S_ISDIR(mode):
                     directories.add(name)
                     visit(Path(entry.path))

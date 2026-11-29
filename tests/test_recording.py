@@ -3,8 +3,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from analysis.explanation_workflow import load_portable
+from tests.test_explanation_workflow import synthetic_bundle
 from web.render import build_payload, render_timeline
-from web.recording import write_recording
+from web.recording import PortableCapacityError, write_native_recording, write_recording
 
 
 class RecordingTests(unittest.TestCase):
@@ -61,3 +65,66 @@ class RecordingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'different'):
                 render_timeline(payload['bundle'], {}, root / 'same', recording_output=root / 'same')
             self.assertFalse((root / 'same').exists())
+
+    def test_native_writer_preserves_v1_bytes_and_uses_json_equivalent_values(self):
+        payload = build_payload(synthetic_bundle(), {})
+        payload['custom_preserved'] = {'unicode': 'Évidence 検証', 'finite': 1e308,
+                                       'precise': 9007199254740993}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = write_recording(payload, root / 'old.json', local_viewer=True)
+            direct = root / 'native.json'
+            with patch('core.bundle.read_json', side_effect=AssertionError('generated tree was reparsed')):
+                package = write_native_recording(payload, direct)
+            self.assertEqual(direct.read_bytes(), expected.read_bytes())
+            self.assertEqual(package, load_portable(direct, local_viewer=True))
+
+            payload['custom_preserved'] = {3: ('converted', 42)}
+            expected = write_recording(payload, root / 'old-fallback.json', local_viewer=True)
+            fallback = root / 'fallback.json'
+            package = write_native_recording(payload, fallback)
+            self.assertEqual(package['payload']['custom_preserved'], {'3': ['converted', 42]})
+            self.assertEqual(fallback.read_bytes(), expected.read_bytes())
+            self.assertEqual(package, load_portable(fallback, local_viewer=True))
+
+            payload['custom_preserved']['3'] = 'duplicate key on conversion'
+            invalid = root / 'invalid.json'
+            with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+                write_native_recording(payload, invalid)
+            self.assertFalse(invalid.exists())
+
+    def test_native_capacity_checks_still_reject_invalid_later_values(self):
+        payload = build_payload(synthetic_bundle(), {})
+        payload['overflow'] = [None] * 1000
+        deep = []
+        for _ in range(50):
+            deep = [deep]
+        with tempfile.TemporaryDirectory() as directory, patch('web.recording.MAX_NODES', 500):
+            destination = Path(directory) / 'native.json'
+            with self.assertRaises(PortableCapacityError):
+                write_native_recording(payload, destination)
+            for value in (deep, float('inf'), float('nan'), '\ud800', object()):
+                with self.subTest(value=type(value)):
+                    payload['later'] = value
+                    with self.assertRaises((TypeError, ValueError)) as caught:
+                        write_native_recording(payload, destination)
+                    self.assertNotIsInstance(caught.exception, PortableCapacityError)
+                    self.assertFalse(destination.exists())
+            payload['later'] = 'x' * 4097
+            with patch('web.recording.MAX_TEXT', 4096):
+                with self.assertRaisesRegex(ValueError, 'text exceeds') as caught:
+                    write_native_recording(payload, destination)
+                self.assertNotIsInstance(caught.exception, PortableCapacityError)
+            self.assertFalse(destination.exists())
+
+    def test_native_multibyte_capacity_does_not_leave_a_partial_file(self):
+        payload = build_payload(synthetic_bundle(), {})
+        payload['custom_preserved'] = 'é' * 2000
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write_recording(payload, root / 'normal.json', local_viewer=True)
+            destination = root / 'native.json'
+            with patch('web.recording.MAX_BYTES', source.stat().st_size - 1):
+                with self.assertRaises(PortableCapacityError):
+                    write_native_recording(payload, destination)
+            self.assertFalse(destination.exists())

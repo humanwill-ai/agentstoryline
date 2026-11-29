@@ -21,8 +21,72 @@ function prepareImportPicker(){
 prepareImportPicker();
 const embedded=JSON.parse(document.getElementById('recording').textContent),initial=embedded.format==='traceforge-recording'?embedded.payload:embedded,template=document.getElementById('tf-flow').cloneNode(true),explanationTemplate=document.getElementById('explanation-panel').cloneNode(true);
 let bindExplanationService=()=>{},dispose=()=>{},current=initial,attachments=embedded.attachments||[],explanationService=null,explanationBusy=false,importInFlight=false,telemetryMode='story';
+// Kept outside the replaceable viewer so import feedback survives presentation setup.
+const importProgress=document.createElement('aside');
+importProgress.id='native-import-progress';importProgress.hidden=true;importProgress.setAttribute('aria-label','Recording import');
+const importProgressBar=document.createElement('progress'),importProgressText=document.createElement('p');
+importProgressBar.setAttribute('aria-label','Recording import progress');importProgressText.setAttribute('role','status');importProgressText.setAttribute('aria-live','polite');importProgressText.setAttribute('aria-atomic','true');
+importProgress.append(importProgressBar,importProgressText);document.body.append(importProgress);
+let navigatingAfterImport=false;
+const openingAfterImport=window.location.search==='?opening=import';
+function showImportProgress(text,data){
+  importProgress.hidden=false;
+  if(importProgressText.textContent!==text)importProgressText.textContent=text;
+  if(data?.stage==='receiving'&&Number.isFinite(data.received_bytes)&&data.total_bytes>0){
+    importProgressBar.max=data.total_bytes;
+    importProgressBar.value=Math.min(data.total_bytes,Math.max(0,data.received_bytes));
+  }else{
+    importProgressBar.removeAttribute('value');
+  }
+}
+
+function importPaint(){
+  // Background tabs can suspend animation frames. Continue the import there as well.
+  return new Promise(resolve=>{
+    const fallback=setTimeout(resolve,80);
+    requestAnimationFrame(()=>setTimeout(()=>{clearTimeout(fallback);resolve();},0));
+  });
+}
+if(openingAfterImport){
+  history.replaceState(null,'','/');
+  showImportProgress('Opening imported recording…');
+  setImportChooserDisabled(true);
+}
+function pollNativeImport(importId,service){
+  const controller=new AbortController();
+  const labels={
+    receiving:'Receiving recording…',converting:'Converting recording…',
+    building:'Building recording timeline…',validating:'Validating recording…',
+    indexing:'Indexing recording…',ready:'Preparing viewer…',failed:'Import failed.'
+  };
+  const poll=async()=>{
+    try{
+      const response=await fetch('/api/import-progress?import_id='+encodeURIComponent(importId),{
+        credentials:'same-origin',headers:{'X-TraceForge-Token':service.token},signal:controller.signal
+      });
+      if(response.ok){
+        const data=await response.json();
+        if(controller.signal.aborted)return;
+        let text=labels[data.stage];
+        if(data.stage==='receiving'&&data.total_bytes>0){
+          text+=' '+data.received_bytes.toLocaleString()+' of '+data.total_bytes.toLocaleString()+' bytes';
+        }
+        if(text)showImportProgress(text,data);
+      }
+    }catch{/* The POST still supplies the authoritative import result. */}
+    if(!controller.signal.aborted)timer=setTimeout(poll,300);
+  };
+  let timer=setTimeout(poll,75);
+  return ()=>{controller.abort();clearTimeout(timer);};
+}
 function hasLoadedRecording(){return Boolean(current?.bundle?.manifest?.run_id&&Array.isArray(current?.bundle?.events)&&Array.isArray(current?.flow?.messages));}
-function setImportChooserDisabled(value){const disabled=value||importInFlight;document.getElementById('open-recording').disabled=disabled;document.getElementById('import-recording').disabled=disabled;for(const button of document.querySelectorAll('#import-source-choices button'))button.disabled=disabled;document.getElementById('export-recording').disabled=disabled||!hasLoadedRecording();for(const id of ['attach-telemetry','telemetry-view']){const control=document.getElementById(id);if(control)control.disabled=disabled;}}
+function setImportChooserDisabled(value){const disabled=value||importInFlight;document.getElementById('open-recording').disabled=disabled;document.getElementById('import-recording').disabled=disabled;for(const button of document.querySelectorAll('#import-source-choices button'))button.disabled=disabled;document.getElementById('export-recording').disabled=disabled||!hasLoadedRecording()||document.getElementById('export-recording').dataset?.unavailable==='true';for(const id of ['attach-telemetry','telemetry-view']){const control=document.getElementById(id);if(control)control.disabled=disabled||control.dataset?.requiresReimport==='true';}}
+function storylineDisplayClock(window, recordedMs, format){
+  if (!window) return format(recordedMs);
+  if (recordedMs < window.start_ms) return 'Before activity';
+  if (recordedMs > window.end_ms) return 'After activity';
+  return format(recordedMs - window.start_ms);
+}
 function storyAxisFromFlow(flow,story,messages,activities,fallbackDuration){
   const sourceDurations=[Number(story?.duration_ms),Number(flow?.duration_ms),Number(fallbackDuration)].filter(value=>Number.isFinite(value)&&value>0);
   const recordedDuration=Math.max(1,...sourceDurations);
@@ -112,17 +176,29 @@ function validateExplanations(p){
   const provenance=value=>keys(value,['method','model','provider','created_at','adapter_id','profile_version'])&&['offline-development-worker','provider-api'].includes(value.method)&&['model','provider','adapter_id'].every(k=>label(value[k]))&&Number.isInteger(value.profile_version)&&value.profile_version>=0&&value.profile_version<=x.profile?.version&&value.adapter_id===x.profile?.adapter_id&&(value.profile_version===0?value.created_at===null:typeof value.created_at==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value.created_at)&&Number.isFinite(Date.parse(value.created_at)));
   if(!keys(x,v2?['version','run_id','bundle_sha256','provenance','annotations','profile']:['version','run_id','bundle_sha256','provenance','annotations'])||![1,2].includes(x.version)||typeof x.run_id!=='string'||x.run_id!==p.bundle?.manifest?.run_id||typeof x.bundle_sha256!=='string'||! /^[a-f0-9]{64}$/i.test(x.bundle_sha256)||!(keys(x.provenance,['method','model','provider'])&&(v2?['offline-development-worker','provider-api'].includes(x.provenance.method):x.provenance.method==='offline-development-worker')&&['model','provider'].every(k=>label(x.provenance[k])))||!Array.isArray(x.annotations)||x.annotations.length<1||x.annotations.length>(v2?5000:40))throw new Error('Invalid explanation metadata.');
   if(v2&&(!keys(x.profile,['adapter_id','version'])||!['artex','generic'].includes(x.profile.adapter_id)||x.profile.adapter_id!==(declaredAdapter(p)==='artex'?'artex':'generic')||!Number.isInteger(x.profile.version)||![1,2].includes(x.profile.version)))throw new Error('Invalid explanation profile.');
-  const seen=new Set();for(const a of x.annotations){if(!keys(a,v2?['message_id','text','basis','event_ids','provenance',...(Object.hasOwn(a,'milestones')?['milestones']:[])]:['message_id','text','basis','event_ids'])||!byMessage.has(a.message_id)||seen.has(a.message_id)||!shortText(a.text)||!['recorded_purpose','inferred_purpose','observed_action','insufficient_information'].includes(a.basis)||(v2&&!provenance(a.provenance)))throw new Error('Invalid explanation annotation.');seen.add(a.message_id);refs(a.event_ids,byMessage.get(a.message_id));if(Object.hasOwn(a,'milestones')){if(!v2||x.profile.version<2||a.provenance.profile_version<2||!Array.isArray(a.milestones)||a.milestones.length>3)throw new Error('Invalid AI milestones.');for(const m of a.milestones){if(!keys(m,['label','outcome','event_ids'])||!shortText(m.label)||[...m.label].length>120||!['attempt','success','failure','unconfirmed'].includes(m.outcome)||!Array.isArray(m.event_ids)||m.event_ids.some(id=>!a.event_ids.includes(id)))throw new Error('Invalid AI milestone.');refs(m.event_ids,byMessage.get(a.message_id));}}}
+  const seen=new Set();for(const a of x.annotations){if(!keys(a,v2?['message_id','text','basis','event_ids','provenance',...(Object.hasOwn(a,'milestones')?['milestones']:[])]:['message_id','text','basis','event_ids'])||!byMessage.has(a.message_id)||seen.has(a.message_id)||!shortText(a.text)||!['recorded_purpose','inferred_purpose','observed_action','insufficient_information'].includes(a.basis)||(v2&&!provenance(a.provenance)))throw new Error('Invalid explanation annotation.');seen.add(a.message_id);refs(a.event_ids,byMessage.get(a.message_id));if(Object.hasOwn(a,'milestones')){if(!v2||x.profile.version<2||a.provenance.profile_version<2||!Array.isArray(a.milestones)||a.milestones.length>3)throw new Error('Invalid generated milestones.');for(const m of a.milestones){if(!keys(m,['label','outcome','event_ids'])||!shortText(m.label)||[...m.label].length>120||!['attempt','success','failure','unconfirmed'].includes(m.outcome)||!Array.isArray(m.event_ids)||m.event_ids.some(id=>!a.event_ids.includes(id)))throw new Error('Invalid generated milestone.');refs(m.event_ids,byMessage.get(a.message_id));}}}
+}
+function isRulesAnnotation(annotation){
+  const provenance=annotation?.provenance;
+  return provenance?.method==='offline-development-worker'&&provenance.provider==='agentstoryline-local'&&
+    provenance.model==='agentstoryline-local-rules-v1';
 }
 function explanationFor(message,annotations){
   const annotation=annotations.get(message.id);
-  if(annotation)return {...annotation,label:annotation.basis==='inferred_purpose'?'AI interpretation':'AI summary',generated:true};
+  if(annotation)return {...annotation,label:isRulesAnnotation(annotation)?'Local evidence summary':annotation.basis==='inferred_purpose'?'AI interpretation':'AI summary',generated:true};
   if(message.description?.text)return {...message.description,label:'Recorded description',generated:false};
   return null;
 }
 function explanationCoverage(messages,annotations){
-  const visible=explanationChatMessages(messages,'explained');
-  return {ai:visible.filter(m=>annotations.has(m.id)).length,recorded:visible.filter(m=>!annotations.has(m.id)&&m.description?.text).length,original:visible.filter(m=>!annotations.has(m.id)&&!m.description?.text).length,bookkeeping:messages.length-visible.length};
+  const counts={ai:0,rules:0,recorded:0,original:0,bookkeeping:0};
+  for(const message of messages){
+    const annotation=annotations.get(message.id);
+    if(message.bookkeeping===true)counts.bookkeeping++;
+    else if(annotation)counts[isRulesAnnotation(annotation)?'rules':'ai']++;
+    else if(message.description?.text)counts.recorded++;
+    else counts.original++;
+  }
+  return counts;
 }
 function explanationMode(preference,messages,annotations){return ['original','explained'].includes(preference)?preference:messages.some(m=>m.description?.text||annotations.has(m.id))?'explained':'original';}
 function explanationChatMessages(messages,mode){return mode==='explained'?messages.filter(m=>m.bookkeeping!==true):messages;}
@@ -188,11 +264,12 @@ function sessionMatches(item,session,events,activities=[]){
   if(sourceSessionId(item,events)===session)return true;
   return (item?.source_activity_ids||[]).some(id=>{const source=activities.find(a=>a.id===id);return source&&sourceSessionId(source,events)===session;});
 }
-function nativeImportFiles(files,kind){
+function nativeImportFiles(files,kind,indexedTarLimit=64){
   if(files.length>1&&kind!=='orcareplay')throw new Error('Choose one recording for this format.');
   if(!files.length||files.length>16)throw new Error('Choose 1–16 OrcaReplay session archives.');
   if(files.length>1&&files.some(file=>!/(?:\.orca(?:\.zip)?|\.zip|\.tar)$/i.test(file.name)))throw new Error('Combined review requires OrcaReplay .orca, .zip or plain .tar archives.');
-  if(files.reduce((sum,file)=>sum+file.size,0)>32*1024*1024)throw new Error('Native recordings must total at most 32 MiB.');
+  const limit=files.length===1?(/\.json$/i.test(files[0].name)?128:(/\.tar$/i.test(files[0].name)&&Number.isSafeInteger(indexedTarLimit)&&indexedTarLimit>64?indexedTarLimit:64)):32;
+  if(files.reduce((sum,file)=>sum+file.size,0)>limit*1024*1024)throw new Error('Native recordings must total at most '+limit+' MiB.');
   return files;
 }
 function telemetryDisplayPayload(payload,mode){
@@ -200,13 +277,137 @@ function telemetryDisplayPayload(payload,mode){
   const bundle=mode==='model'?payload.telemetry.bundle:{manifest:payload.bundle.manifest,events:[...payload.bundle.events,...payload.telemetry.bundle.events]};
   return {...payload,...display,bundle,explanations:mode==='model'?undefined:payload.explanations};
 }
+// Older portable recordings contain the source row but no projected finding tag.
+function messagesWithRecordedFindings(payload, messages, events){
+  if(declaredAdapter(payload)!=='artex')return messages;
+  return messages.map(message=>{
+    if(message.kind!=='observation'||message.semantic_tags?.some(tag=>tag.kind==='finding'))return message;
+    const event=events.get(message.event_ids?.[0]),record=event?.data?.source_record;
+    if(event?.data?.source_table!=='findings'||!record||typeof record!=='object'||Array.isArray(record)||!Object.keys(record).length)return message;
+    const text=(value,length)=>String(value).trim().replace(/\s+/g,' ').slice(0,length);
+    const number=typeof record.id==='string'||Number.isInteger(record.id)?' #'+text(record.id,16):'';
+    const name=typeof record.name==='string'?text(record.name,140):'';
+    const title='Finding'+number+' · '+text(record.severity||'severity unknown',24)+(name?': '+name:'');
+    const tag={kind:'finding',label:title,basis:'saved_finding_record_claim',event_ids:[event.id],scope:'individual_observation'};
+    return {...message,title,semantic_tags:[...(message.semantic_tags||[]),tag]};
+  });
+}
+function n(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=String(text);if(cls)el.className=cls;return el;}
+// Logical chat entities are additive presentation metadata; actor evidence is unchanged.
+function deriveChatEntities(flow){
+  const sourceActors=flow.actors||[],declared=flow.entities||[],entities=new Map(declared.map(e=>[e.id,e])),actorEntities=new Map(),fallbackEntities=new Map();
+  for(const entity of declared)for(const actorId of entity.actor_ids||[])if(!actorEntities.has(actorId))actorEntities.set(actorId,entity.id);
+  for(const actor of sourceActors){
+    const role=actor.avatar_kind||actor.display_role||actor.role,participant=actor.participant_identity;
+    const key=actor.role==='model'?'legacy:model:'+JSON.stringify([actor.display_name||actor.name,actor.provider||'',actor.display_model_basis||'',actor.model||'']):participant?'legacy:participant:'+participant:'legacy:actor:'+actor.id;
+    if(!fallbackEntities.has(key)){
+      const participantName=actor.associated_worker_name||actor.associated_coordinator_name;
+      const participantRole=actor.associated_worker_name?'worker':actor.associated_coordinator_name?'coordinator':role;
+      fallbackEntities.set(key,{...actor,id:key,kind:actor.role==='model'?'model':participant?participantRole:role,display_name:participant&&actor.role!=='model'?(participantName||actor.display_name||actor.name):actor.display_name||actor.name,display_role:participant&&actor.role!=='model'?participantRole:actor.display_role||actor.role,avatar_kind:participant&&actor.role!=='model'?participantRole:actor.avatar_kind||actor.role,actor_ids:[]});
+    }
+    const entity=fallbackEntities.get(key);entity.actor_ids.push(actor.id);
+    if(actor.role==='source'&&entity.role!=='source')Object.assign(entity,{...actor,id:key,actor_ids:entity.actor_ids});
+    if(!actorEntities.has(actor.id))actorEntities.set(actor.id,key);
+  }
+  for(const [id,entity] of fallbackEntities)if([...actorEntities.values()].includes(id))entities.set(id,entity);
+  const messageEntity=m=>entities.has(m.entity_id)?m.entity_id:actorEntities.get(m.actor_id)||'legacy:unattributed';
+  const messageOwner=m=>entities.has(m.owner_entity_id)?m.owner_entity_id:messageEntity(m);
+  for(const message of flow.messages||[])if(!entities.has(messageEntity(message)))entities.set(messageEntity(message),{id:messageEntity(message),display_name:'Recorded source',display_role:'record',avatar_kind:'records'});
+  return {entities,messageEntity,messageOwner};
+}
+function participantStripEntities(flow,entities,entityFor,ownerFor){
+  const used=new Set((flow.messages||[]).flatMap(m=>[entityFor(m),ownerFor(m),m.target_entity_id,m.model_entity_id]).filter(Boolean));
+  // Source records and annotations retain their identities in chat/details and source lanes.
+  return [...entities.values()].filter(entity=>used.has(entity.id)&&entity.primary_lane!==false);
+}
+function targetDisplayName(entity){
+  const name=entity?.display_name||entity?.name||'Recorded target';
+  return /^Target(?:\s*·|\b)/i.test(name)?name:'Target · '+name;
+}
+function compactChatVisible(message){
+  return message.compact_hidden!==true||!['observation','context'].includes(message.kind)||Boolean(message.semantic_tags?.length);
+}
+function filteredChatPacing(sourcePacing,sourceMessages,shownMessages,timeMode){
+  if(sourceMessages.length===shownMessages.length)return sourcePacing;
+  const result={version:1,duration_ms:0,entries:[],segments:[]};
+  if(!shownMessages.length)return result;
+  const sourceEntries=new Map((sourcePacing.entries||[]).map(entry=>[entry.message_id,entry]));
+  if(shownMessages.some(message=>!sourceEntries.has(message.id)))return sourcePacing;
+  let cursor=0,previous=0;
+  function segment(duration,start,end,kind,label){result.segments.push({start_ms:cursor,end_ms:cursor+duration,recorded_start_ms:start,recorded_end_ms:end,kind,label});cursor+=duration;}
+  function gap(offset){if(offset>previous)segment(Math.min(2500,Math.max(80,Math.round(Math.sqrt(offset-previous)*16))),previous,offset,'gap',timeMode==='recorded'?'Recorded interval':'Review sequence interval');previous=offset;}
+  segment(400,0,0,'lead','Preparing review');
+  for(const message of shownMessages){
+    const source=sourceEntries.get(message.id),offset=Number(message.offset_ms),dwell=source.dwell_ms;
+    gap(offset);result.entries.push({...source,at_ms:cursor});segment(dwell,offset,offset,'hold','Reading message');
+  }
+  // A hidden tail advances the recorded clock without adding a reading hold.
+  gap(Number(sourceMessages.at(-1)?.offset_ms)||previous);result.duration_ms=cursor;
+  return result;
+}
+// Pair only unique structural correlations, never adjacent messages or tool names.
+function compactChatEntries(sourceMessages,allMessages,entityFor,ownerFor,correlatedIds){
+  const tools=correlatedIds?[]:allMessages.filter(m=>['tool.start','tool.end'].includes(m.kind)),pairs=correlatedIds||new Map(),paired=new Set(),order=correlatedIds?null:new Map(allMessages.map((m,i)=>[m.id,i]));
+  if(!correlatedIds)for(const field of ['activity_id','call_id']){
+    const groups=new Map();
+    for(const message of tools){
+      if(!message[field])continue;
+      const key=JSON.stringify([ownerFor(message),message[field]]);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(message);
+    }
+    for(const group of groups.values()){
+      const starts=group.filter(m=>m.kind==='tool.start'),ends=group.filter(m=>m.kind==='tool.end');
+      if(starts.length!==1||ends.length!==1||paired.has(starts[0].id)||paired.has(ends[0].id))continue;
+      const start=starts[0],end=ends[0];
+      if(start.call_id&&end.call_id&&start.call_id!==end.call_id)continue;
+      // A result preceding its call cannot establish a presentation update.
+      if(order.get(start.id)>order.get(end.id))continue;
+      pairs.set(start.id,start.id);pairs.set(end.id,start.id);paired.add(start.id);paired.add(end.id);
+    }
+  }
+  const result=[],entries=new Map();
+  for(const message of sourceMessages){
+    // Full chat, inspectors and source lanes keep every original message.
+    if(!compactChatVisible(message))continue;
+    const action=['tool.start','tool.end'].includes(message.kind),id=action?(pairs.get(message.id)||message.id):message.id;
+    if(!entries.has(id)){
+      const entry={id,action,entity_id:action?ownerFor(message):entityFor(message),messages:[]};
+      entries.set(id,entry);result.push(entry);
+    }
+    entries.get(id).messages.push(message);
+  }
+  return result;
+}
+function participantPresentation(flow){
+const recordedCoordinators=flow.participants?.coordinators||(flow.actors||[]).filter(a=>a.avatar_kind==='coordinator'||a.role==='coordinator');
+const singletonCoordinator=recordedCoordinators.length===1;
+const presentationName=name=>singletonCoordinator&&name==='Coordinator 1'?'Coordinator':name;
+const displayName=a=>presentationName(a?.display_name||a?.name||'Recorded source');
+const displayRole=a=>a?.display_role||a?.role||'Recorded source';
+// Native SVG keeps recorded worker and coordinator identities readable at every size.
+function robotAvatar(coordinator){return '<svg class="f-robot-avatar" viewBox="0 0 48 48" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">'+(coordinator?'<path d="M8 21C3 20 3 14 7 12l7 1C17 0 31 0 34 13l7-1c4 2 4 8-1 9Z" fill="#342a32" stroke="#e9b861" stroke-width="2"/><path d="M16 17h16" stroke="#e9b861" stroke-width="2"/><circle cx="24" cy="10" r="3" fill="#fff0c9"/><path d="m20 14 8-4m-8 0 8 4" stroke="#fff0c9" stroke-width="1.4"/>':'<path d="M24 6v6" stroke="currentColor" stroke-width="2.5"/><circle cx="24" cy="5" r="2.5" fill="currentColor"/>')+'<rect x="7" y="24" width="5" height="10" rx="2" fill="currentColor"/><rect x="36" y="24" width="5" height="10" rx="2" fill="currentColor"/><rect x="11" y="'+(coordinator?'20':'13')+'" width="26" height="25" rx="7" fill="'+(coordinator?'#efba70':'currentColor')+'" stroke="'+(coordinator?'#805334':'#243c39')+'" stroke-width="2"/><rect x="15" y="24" width="18" height="9" rx="4" fill="#243c39"/>'+ (coordinator?'<path d="m13 22 21 12" stroke="#342a32" stroke-width="2"/><circle cx="29" cy="28" r="4.5" fill="#342a32"/><circle cx="19" cy="28" r="2" fill="#fff0c9"/>':'<circle cx="19" cy="28" r="2" fill="#e8fff4"/><circle cx="29" cy="28" r="2" fill="#e8fff4"/>')+'<path d="M20 37h8" stroke="#243c39" stroke-width="2" stroke-linecap="round"/></svg>';}
+function avatar(a){const role=a?.avatar_kind||a?.role||'records',el=n('span',undefined,'f-avatar');el.dataset.avatar=role;el.title=displayName(a);if(/^#[0-9a-f]{6}$/i.test(a?.accent||a?.color||''))el.style.setProperty('--actor-accent',a.accent||a.color);if(role==='model'||role==='openai'||a?.role==='model'||a?.kind==='model'){if(a.avatar_kind==='openai'||String(a.provider||'').toLowerCase()==='openai'){el.textContent='OA';}else el.textContent='◈';}else if(['agent','worker','coordinator'].includes(role)){el.innerHTML=robotAvatar(role==='coordinator');if(role==='worker'){const badge=n('small',displayName(a).match(/\d+/)?.[0]||'W','f-avatar-badge');el.append(badge);}}else el.textContent=['task','system','records','document'].includes(role)?'▤':role==='target'?'◎':role==='user'?'◉':role==='tool'?'⌘':'▤';return el;}
+
+return {presentationName,displayName,displayRole,renderAvatar:avatar};
+}
+function listParticipants(flow){
+  const {entities,messageEntity,messageOwner}=deriveChatEntities(flow);
+  return participantStripEntities(flow,entities,messageEntity,messageOwner);
+}
+function storyMarkerEntries(sourceMessages,activity){const ids=new Set(typeof activity==='string'?[activity]:activity.source_activity_ids||[activity.id]);return sourceMessages.filter(m=>ids.has(m.activity_id)).flatMap(message=>(message.semantic_tags||[]).filter(tag=>['success','danger','finding'].includes(tag.kind)).map(tag=>({message,tag})));}
+function markerLabel(tag){return (tag.kind==='success'?'💡 ':tag.kind==='finding'?'⚠ Recorded finding · ':'⚠ Danger · ')+tag.label;}
+function markStoryClip(clip,activity,messages){const entries=storyMarkerEntries(messages,activity);if(!entries.length)return;const labels=entries.map(({tag})=>markerLabel(tag)),danger=entries.some(({tag})=>tag.kind==='danger'),success=entries.some(({tag})=>tag.kind==='success'),finding=entries.some(({tag})=>tag.kind==='finding');clip.classList.add('f-story-marked');if(danger)clip.dataset.phase='exploitation';if(success)clip.dataset.outcome='success';if(finding)clip.dataset.finding='true';clip.title=(clip.dataset.contact==='true'?(clip.dataset.label||activity.label)+' · Recorded target contact; no target execution duration':(activity.label||activity.kind)+' · '+activity.category+' · '+activity.timing)+' · '+labels.join(' · ')+' · Individual observations';clip.setAttribute('aria-label',clip.title);const caption=clip.querySelector('.f-point-caption');if(caption){caption.textContent=labels.join(' · ');caption.classList.add('f-story-marker-caption');}const marker=n('span',[...new Set(entries.map(({tag})=>tag.kind==='danger'||tag.kind==='finding'?'⚠':'💡'))].join(' '),'f-story-marker');marker.setAttribute('aria-hidden','true');if(clip.classList.contains('f-story-point'))clip.firstChild.textContent='';clip.prepend(marker);}
+
 function initialize(p,preferences){
 const authoritative=p;validateExplanations(authoritative);p=telemetryDisplayPayload(p,telemetryMode);
 
 const annotations=new Map((p.explanations?.annotations||[]).map(a=>[a.message_id,a]));
 let textMode=explanationMode(preferences?.textMode,p.flow?.messages||[],annotations);
-const $=id=>document.getElementById(id),root=$('tf-flow'),f=p.flow||{},story=p.storyline||{},messages=f.messages||[],actors=new Map((f.actors||[]).map(a=>[a.id,a])),events=new Map((p.bundle?.events||[]).map(e=>[e.id,e])),activities=story.activities||[],duration=Math.max(1,Number(f.duration_ms)||0);
+const $=id=>document.getElementById(id),root=$('tf-flow'),f=p.flow||{},story=p.storyline||{},actors=new Map((f.actors||[]).map(a=>[a.id,a])),events=new Map((p.bundle?.events||[]).map(e=>[e.id,e])),activities=story.activities||[],duration=Math.max(1,Number(f.duration_ms)||0);
+const messages=messagesWithRecordedFindings(p,f.messages||[],events);
 let inspectorRefresh=null,sessionFilter='';
+const expandedWorkers=new Set();
 const sessions=p.bundle?.manifest?.source?.collection?.sessions||p.storyline?.telemetry_correlations?.sessions||p.telemetry?.bundle?.manifest?.source?.collection?.sessions||[],matchesSession=item=>sessionMatches(item,sessionFilter,events,activities);
 const bothCorrelations=bothTelemetryCorrelations(p,telemetryMode),isBothCorrelations=bothCorrelations.length>0;
 const orcaCorrelations=isBothCorrelations?bothCorrelations:orcaCollectionCorrelations(p),isOrcaCollection=orcaCorrelations.length>0;
@@ -232,6 +433,22 @@ const storyListeners=[];
 const condensedStoryAxis=storyAxisFromFlow(f,story,messages,activities,story.duration_ms||duration);
 const storyIdleBreaks=condensedStoryAxis.segments.filter(segment=>segment.kind==='idle_break');
 const storyRecordedDuration=condensedStoryAxis.recorded_duration_ms;
+const suppliedActivityWindow=f.activity_window;
+const observedActivityWindow=f.time_mode==='recorded' &&
+  Number.isFinite(suppliedActivityWindow?.start_ms) && suppliedActivityWindow.start_ms>=0 &&
+  Number.isFinite(suppliedActivityWindow.end_ms) && suppliedActivityWindow.end_ms>suppliedActivityWindow.start_ms &&
+  suppliedActivityWindow.end_ms<=storyRecordedDuration ? suppliedActivityWindow : null;
+const activeStoryWindow=()=>storyAxisMode==='condensed'?observedActivityWindow:null;
+const storyClock=recordedMs=>storylineDisplayClock(activeStoryWindow(),recordedMs,clock);
+const activitySpan=()=>clock(observedActivityWindow.end_ms-observedActivityWindow.start_ms);
+function storylineProgress(recordedMs){
+  if(untimed)return 'Recorded time unavailable';
+  const window=activeStoryWindow();
+  if(!window)return (observedActivityWindow?'Evidence elapsed ':'Recorded ')+clock(recordedMs)+' / '+clock(duration);
+  const label=storyClock(recordedMs);
+  if(recordedMs<window.start_ms||recordedMs>window.end_ms)return label+' · '+activitySpan()+' observed';
+  return 'Activity elapsed '+label+' / '+activitySpan();
+}
 const storyDisplayDuration=()=>storyAxisMode==='condensed'?condensedStoryAxis.display_duration_ms:storyRecordedDuration;
 const storyDisplayAt=recordedMs=>storyAxisMode==='condensed'?storyAxisDisplayAt(condensedStoryAxis,recordedMs):Math.max(0,Math.min(storyRecordedDuration,Number(recordedMs)||0));
 const storyRecordedAt=displayMs=>storyAxisMode==='condensed'?storyAxisRecordedAt(condensedStoryAxis,displayMs):Math.max(0,Math.min(storyRecordedDuration,Number(displayMs)||0));
@@ -295,7 +512,7 @@ function sizeStory(zoom=storyZoom){
       clip.append(document.createTextNode(symbol),n('span',a.label||a.kind,'f-point-caption'));
     }else clip.textContent=a.label||a.kind;
     // Sizing rebuilds point/bar contents; restore the evidence markers each time.
-    markStoryClip(clip,a);
+    markStoryClip(clip,a,messages);
     decorateTelemetryClip(clip,a);
   }
   for(const track of storyHost.querySelectorAll('.f-story-track')){
@@ -321,17 +538,40 @@ function sizeStory(zoom=storyZoom){
   if(ticks){
     ticks.replaceChildren();
     const count=Math.max(4,Math.min(300,Math.floor(geometry.width/120)));
+    const window=activeStoryWindow();
+    const boundaries=window?[storyAxisFraction(window.start_ms),storyAxisFraction(window.end_ms)]:[];
+    const nearBoundary=(fraction,pixels)=>boundaries.some(edge=>Math.abs(fraction-edge)*geometry.width<pixels);
+    const appendTick=(recordedMs, fraction, boundary)=>{
+      const tick=n('span',storyClock(recordedMs),'f-story-tick');
+      tick.style.left=(fraction*100)+'%';
+      if(boundary)tick.dataset.activityBoundary=boundary;
+      if(fraction===0)tick.dataset.edge='start';else if(fraction===1)tick.dataset.edge='end';
+      if(window)tick.title='Evidence elapsed '+clock(recordedMs);
+      ticks.append(tick);
+    };
     for(let i=0;i<=count;i++){
       const displayMs=storyDisplayDuration()*i/count,recordedMs=storyRecordedAt(displayMs);
+      if(window && (recordedMs<=window.start_ms || recordedMs>=window.end_ms)){
+        if((i===0||i===count)&&!nearBoundary(i/count,120))appendTick(recordedMs,i/count);
+        continue;
+      }
+      if(nearBoundary(i/count,70))continue;
       if(storyAxisMode==='condensed'&&storyIdleBreaks.some(gap=>recordedMs>gap.recorded_start_ms&&recordedMs<gap.recorded_end_ms))continue;
-      const tick=n('span',clock(recordedMs),'f-story-tick');tick.style.left=(i/count*100)+'%';
-      if(i===0)tick.dataset.edge='start';else if(i===count)tick.dataset.edge='end';ticks.append(tick);
+      appendTick(recordedMs,i/count);
+    }
+    if(window){
+      appendTick(window.start_ms,boundaries[0],'start');
+      appendTick(window.end_ms,boundaries[1],'end');
     }
     if(storyAxisMode==='condensed')for(const [index,gap] of storyIdleBreaks.entries()){
       const recordedSpan=gap.recorded_end_ms-gap.recorded_start_ms,minutes=Math.floor(recordedSpan/60000),secondsPart=Math.floor(recordedSpan/1000)%60;
       const durationLabel=(minutes?minutes+'m ':'')+secondsPart+'s',label=durationLabel+' · no recorded activity';
-      const button=btn(label,()=>inspectStoryBreak(gap),'f-story-break');button.dataset.start=String(gap.recorded_start_ms);button.dataset.end=String(gap.recorded_end_ms);
-      button.style.left=((storyDisplayAt(gap.recorded_start_ms)+storyAxisSpan(gap.recorded_start_ms,gap.recorded_end_ms)/2)/durationSpan*100)+'%';
+      const fraction=(storyDisplayAt(gap.recorded_start_ms)+storyAxisSpan(gap.recorded_start_ms,gap.recorded_end_ms)/2)/durationSpan;
+      const compact=nearBoundary(fraction,110);
+      const button=btn(compact?'':label,()=>inspectStoryBreak(gap),'f-story-break');
+      button.dataset.start=String(gap.recorded_start_ms);button.dataset.end=String(gap.recorded_end_ms);
+      if(compact)button.dataset.compact='true';
+      button.style.left=(fraction*100)+'%';
       button.title='Recorded '+clock(gap.recorded_start_ms)+'–'+clock(gap.recorded_end_ms)+' · '+label+' · storyline axis condensed';
       button.setAttribute('aria-label','Collapsed interval from '+clock(gap.recorded_start_ms)+' to '+clock(gap.recorded_end_ms)+', '+durationLabel+' with no recorded activity');
       button.setAttribute('aria-controls','detail');
@@ -494,109 +734,14 @@ function refreshChatSchedule(){
 }
 const seconds=ms=>(Math.max(0,ms)/1000).toFixed(1).replace(/\.0$/,'')+'s';
 
-function n(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=String(text);if(cls)el.className=cls;return el;}
 function btn(text,fn,cls){const b=n('button',text,cls);b.type='button';b.onclick=fn;return b;}
 const json=v=>typeof v==='string'?v:JSON.stringify(v,null,2),clock=ms=>{const sec=Math.max(0,ms)/1000;return Math.floor(sec/60).toString().padStart(2,'0')+':'+Math.floor(sec%60).toString().padStart(2,'0');};
-const recordedCoordinators=f.participants?.coordinators||[...actors.values()].filter(a=>a.avatar_kind==='coordinator'||a.role==='coordinator');
-const singletonCoordinator=recordedCoordinators.length===1;
-const presentationName=name=>singletonCoordinator&&name==='Coordinator 1'?'Coordinator':name;
-const displayName=a=>presentationName(a?.display_name||a?.name||'Recorded source');
-const displayRole=a=>a?.display_role||a?.role||'Recorded source';
-// Logical chat entities are additive presentation metadata; actor evidence is unchanged.
-function deriveChatEntities(flow){
-  const sourceActors=flow.actors||[],declared=flow.entities||[],entities=new Map(declared.map(e=>[e.id,e])),actorEntities=new Map(),fallbackEntities=new Map();
-  for(const entity of declared)for(const actorId of entity.actor_ids||[])if(!actorEntities.has(actorId))actorEntities.set(actorId,entity.id);
-  for(const actor of sourceActors){
-    const role=actor.avatar_kind||actor.display_role||actor.role,participant=actor.participant_identity;
-    const key=actor.role==='model'?'legacy:model:'+JSON.stringify([actor.display_name||actor.name,actor.provider||'',actor.display_model_basis||'',actor.model||'']):participant?'legacy:participant:'+participant:'legacy:actor:'+actor.id;
-    if(!fallbackEntities.has(key)){
-      const participantName=actor.associated_worker_name||actor.associated_coordinator_name;
-      const participantRole=actor.associated_worker_name?'worker':actor.associated_coordinator_name?'coordinator':role;
-      fallbackEntities.set(key,{...actor,id:key,kind:actor.role==='model'?'model':participant?participantRole:role,display_name:participant&&actor.role!=='model'?(participantName||actor.display_name||actor.name):actor.display_name||actor.name,display_role:participant&&actor.role!=='model'?participantRole:actor.display_role||actor.role,avatar_kind:participant&&actor.role!=='model'?participantRole:actor.avatar_kind||actor.role,actor_ids:[]});
-    }
-    const entity=fallbackEntities.get(key);entity.actor_ids.push(actor.id);
-    if(actor.role==='source'&&entity.role!=='source')Object.assign(entity,{...actor,id:key,actor_ids:entity.actor_ids});
-    if(!actorEntities.has(actor.id))actorEntities.set(actor.id,key);
-  }
-  for(const [id,entity] of fallbackEntities)if([...actorEntities.values()].includes(id))entities.set(id,entity);
-  const messageEntity=m=>entities.has(m.entity_id)?m.entity_id:actorEntities.get(m.actor_id)||'legacy:unattributed';
-  const messageOwner=m=>entities.has(m.owner_entity_id)?m.owner_entity_id:messageEntity(m);
-  for(const message of flow.messages||[])if(!entities.has(messageEntity(message)))entities.set(messageEntity(message),{id:messageEntity(message),display_name:'Recorded source',display_role:'record',avatar_kind:'records'});
-  return {entities,messageEntity,messageOwner};
-}
-function participantStripEntities(flow,entities,entityFor,ownerFor){
-  const used=new Set((flow.messages||[]).flatMap(m=>[entityFor(m),ownerFor(m),m.target_entity_id,m.model_entity_id]).filter(Boolean));
-  // Source records and annotations retain their identities in chat/details and source lanes.
-  return [...entities.values()].filter(entity=>used.has(entity.id)&&entity.primary_lane!==false);
-}
-function targetDisplayName(entity){
-  const name=entity?.display_name||entity?.name||'Recorded target';
-  return /^Target(?:\s*·|\b)/i.test(name)?name:'Target · '+name;
-}
-function compactChatVisible(message){
-  return message.compact_hidden!==true||!['observation','context'].includes(message.kind)||Boolean(message.semantic_tags?.length);
-}
-function filteredChatPacing(sourcePacing,sourceMessages,shownMessages,timeMode){
-  if(sourceMessages.length===shownMessages.length)return sourcePacing;
-  const result={version:1,duration_ms:0,entries:[],segments:[]};
-  if(!shownMessages.length)return result;
-  const sourceEntries=new Map((sourcePacing.entries||[]).map(entry=>[entry.message_id,entry]));
-  if(shownMessages.some(message=>!sourceEntries.has(message.id)))return sourcePacing;
-  let cursor=0,previous=0;
-  function segment(duration,start,end,kind,label){result.segments.push({start_ms:cursor,end_ms:cursor+duration,recorded_start_ms:start,recorded_end_ms:end,kind,label});cursor+=duration;}
-  function gap(offset){if(offset>previous)segment(Math.min(2500,Math.max(80,Math.round(Math.sqrt(offset-previous)*16))),previous,offset,'gap',timeMode==='recorded'?'Recorded interval':'Review sequence interval');previous=offset;}
-  segment(400,0,0,'lead','Preparing review');
-  for(const message of shownMessages){
-    const source=sourceEntries.get(message.id),offset=Number(message.offset_ms),dwell=source.dwell_ms;
-    gap(offset);result.entries.push({...source,at_ms:cursor});segment(dwell,offset,offset,'hold','Reading message');
-  }
-  // A hidden tail advances the recorded clock without adding a reading hold.
-  gap(Number(sourceMessages.at(-1)?.offset_ms)||previous);result.duration_ms=cursor;
-  return result;
-}
-// Pair only unique structural correlations, never adjacent messages or tool names.
-function compactChatEntries(sourceMessages,allMessages,entityFor,ownerFor,correlatedIds){
-  const tools=correlatedIds?[]:allMessages.filter(m=>['tool.start','tool.end'].includes(m.kind)),pairs=correlatedIds||new Map(),paired=new Set(),order=correlatedIds?null:new Map(allMessages.map((m,i)=>[m.id,i]));
-  if(!correlatedIds)for(const field of ['activity_id','call_id']){
-    const groups=new Map();
-    for(const message of tools){
-      if(!message[field])continue;
-      const key=JSON.stringify([ownerFor(message),message[field]]);
-      if(!groups.has(key))groups.set(key,[]);
-      groups.get(key).push(message);
-    }
-    for(const group of groups.values()){
-      const starts=group.filter(m=>m.kind==='tool.start'),ends=group.filter(m=>m.kind==='tool.end');
-      if(starts.length!==1||ends.length!==1||paired.has(starts[0].id)||paired.has(ends[0].id))continue;
-      const start=starts[0],end=ends[0];
-      if(start.call_id&&end.call_id&&start.call_id!==end.call_id)continue;
-      // A result preceding its call cannot establish a presentation update.
-      if(order.get(start.id)>order.get(end.id))continue;
-      pairs.set(start.id,start.id);pairs.set(end.id,start.id);paired.add(start.id);paired.add(end.id);
-    }
-  }
-  const result=[],entries=new Map();
-  for(const message of sourceMessages){
-    // Full chat, inspectors and source lanes keep every original message.
-    if(!compactChatVisible(message))continue;
-    const action=['tool.start','tool.end'].includes(message.kind),id=action?(pairs.get(message.id)||message.id):message.id;
-    if(!entries.has(id)){
-      const entry={id,action,entity_id:action?ownerFor(message):entityFor(message),messages:[]};
-      entries.set(id,entry);result.push(entry);
-    }
-    entries.get(id).messages.push(message);
-  }
-  return result;
-}
+const {presentationName,displayName,displayRole,renderAvatar:avatar}=participantPresentation(f);
 const chatIdentity=deriveChatEntities(f),chatEntities=chatIdentity.entities,entityId=chatIdentity.messageEntity,ownerId=chatIdentity.messageOwner;
 const entityActor=m=>chatEntities.get(entityId(m))||actors.get(m.actor_id),ownerActor=m=>chatEntities.get(ownerId(m))||actors.get(m.actor_id);
 const actionPairs=new Map(compactChatEntries(messages,messages,entityId,ownerId).flatMap(entry=>entry.messages.map(m=>[m.id,entry.id])));
 const compactTotals={original:compactChatEntries(messages,messages,entityId,ownerId,actionPairs).length,explained:compactChatEntries(explanationChatMessages(messages,'explained'),messages,entityId,ownerId,actionPairs).length};
 const messageRole=(a,m)=>['worker','coordinator'].includes(a?.avatar_kind)?({'tool.start':'Tool call','tool.end':'Tool result','model.request':'Model request','model.response':'Model response','task.input':'Task input','parameters':'Parameters'}[m.kind]||m.kind.replaceAll('.',' ')):displayRole(a);
-// Native SVG keeps recorded worker and coordinator identities readable at every size.
-function robotAvatar(coordinator){return '<svg class="f-robot-avatar" viewBox="0 0 48 48" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">'+(coordinator?'<path d="M8 21C3 20 3 14 7 12l7 1C17 0 31 0 34 13l7-1c4 2 4 8-1 9Z" fill="#342a32" stroke="#e9b861" stroke-width="2"/><path d="M16 17h16" stroke="#e9b861" stroke-width="2"/><circle cx="24" cy="10" r="3" fill="#fff0c9"/><path d="m20 14 8-4m-8 0 8 4" stroke="#fff0c9" stroke-width="1.4"/>':'<path d="M24 6v6" stroke="currentColor" stroke-width="2.5"/><circle cx="24" cy="5" r="2.5" fill="currentColor"/>')+'<rect x="7" y="24" width="5" height="10" rx="2" fill="currentColor"/><rect x="36" y="24" width="5" height="10" rx="2" fill="currentColor"/><rect x="11" y="'+(coordinator?'20':'13')+'" width="26" height="25" rx="7" fill="'+(coordinator?'#efba70':'currentColor')+'" stroke="'+(coordinator?'#805334':'#243c39')+'" stroke-width="2"/><rect x="15" y="24" width="18" height="9" rx="4" fill="#243c39"/>'+ (coordinator?'<path d="m13 22 21 12" stroke="#342a32" stroke-width="2"/><circle cx="29" cy="28" r="4.5" fill="#342a32"/><circle cx="19" cy="28" r="2" fill="#fff0c9"/>':'<circle cx="19" cy="28" r="2" fill="#e8fff4"/><circle cx="29" cy="28" r="2" fill="#e8fff4"/>')+'<path d="M20 37h8" stroke="#243c39" stroke-width="2" stroke-linecap="round"/></svg>';}
-function avatar(a){const role=a?.avatar_kind||a?.role||'records',el=n('span',undefined,'f-avatar');el.dataset.avatar=role;el.title=displayName(a);if(/^#[0-9a-f]{6}$/i.test(a?.accent||a?.color||''))el.style.setProperty('--actor-accent',a.accent||a.color);if(role==='model'||role==='openai'||a?.role==='model'||a?.kind==='model'){if(a.avatar_kind==='openai'||String(a.provider||'').toLowerCase()==='openai'){el.textContent='OA';}else el.textContent='◈';}else if(['agent','worker','coordinator'].includes(role)){el.innerHTML=robotAvatar(role==='coordinator');if(role==='worker'){const badge=n('small',displayName(a).match(/\d+/)?.[0]||'W','f-avatar-badge');el.append(badge);}}else el.textContent=['task','system','records','document'].includes(role)?'▤':role==='target'?'◎':role==='user'?'◉':role==='tool'?'⌘':'▤';return el;}
-
 function compactTimestamp(value){if(!value)return 'Time unavailable';const match=String(value).match(/T(\d{2}:\d{2}:\d{2})/);return match?match[1]:String(value);}
 function buildParticipants(){
   const host=$('participants'),meta=f.participants||{},displayed=participantStripEntities(f,chatEntities,entityId,ownerId);
@@ -607,7 +752,9 @@ function buildParticipants(){
   }
   const workers=meta.workers||displayed.filter(e=>e.avatar_kind==='worker'),coordinators=meta.coordinators||displayed.filter(e=>e.avatar_kind==='coordinator'),count=meta.worker_count??workers.length;
   const roleCoverage=count||coordinators.length?[...(count?[count+' identified worker'+(count===1?'':'s')]:[]),...(coordinators.length?[coordinators.length+' identified coordinator'+(coordinators.length===1?'':'s')]:[])].join(' · '):'Worker/coordinator roles not identified in this recording';
-  host.append(n('span',roleCoverage,'f-participant-coverage'));
+  const slots=meta.recorded_worker_slots,sessions=meta.worker_intent_sessions;
+  const workerCoverage=slots>0?slots+' recorded worker slot'+(slots===1?'':'s')+' · '+sessions+' intent session'+(sessions===1?'':'s'):roleCoverage;
+  host.append(n('span',workerCoverage,'f-participant-coverage'));
   const timestamp=messages.find(m=>m.timestamp)?.timestamp;const recordedDays=new Set(messages.filter(m=>m.timestamp).map(m=>{const value=String(m.timestamp),date=value.match(/^\d{4}-\d{2}-\d{2}/)?.[0],zone=value.match(/(?:Z|[+-]\d{2}:?\d{2})$/)?.[0];return date+'|'+zone;}));if(recordedDays.size>1){$('run-time').textContent='Times as recorded · multiple dates or timezones';$('run-time').title='Each message preserves its original clock time; inspect its full timestamp.';}else if(timestamp){const match=String(timestamp).match(/^(\d{4}-\d{2}-\d{2})T.*?(Z|[+-]\d{2}:?\d{2})$/);$('run-time').textContent=match?'Recorded '+match[1]+' · '+(match[2]==='Z'?'UTC':'UTC'+match[2]):'Recorded date/timezone: inspect original timestamps';$('run-time').title=timestamp;}else $('run-time').textContent='Recorded date/time unavailable';}
 
 function kind(m){if(m.kind==='parameters')return 'parameters';if(m.kind==='tool.start'||m.kind==='tool')return 'tool';if(m.kind==='tool.end'||m.kind==='output')return 'output';if(m.kind==='prompt'||m.kind==='task.input'||m.kind==='model.request'||actors.get(m.actor_id)?.role==='user')return 'prompt';return 'message';}
@@ -619,13 +766,16 @@ async function artifactRequest(path,artifactId){
   if(artifactIsShared(p))throw new Error('Original file bytes are omitted from this sanitized derivative.');
   const service=explanationService,identity=service?.recording_id,recording=authoritative;
   if(!service||!explanationServiceOrigin(window.location))throw new Error('File bytes unavailable in standalone or portable viewing. Open the original local bundle in the local service.');
-  const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-TraceForge-Token':service.token},body:JSON.stringify({recording_id:identity,...(artifactId?{artifact_id:artifactId}:{})})});
+  const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-TraceForge-Token':service.token},body:JSON.stringify({recording_id:identity,...(artifactId?(path==='/api/native-event'?{event_id:artifactId}:{artifact_id:artifactId}):{})})});
   const valid=()=>!explanationDisposed&&current===recording&&explanationService===service&&service.recording_id===identity;
   if(!valid())throw new Error('Recording changed; reopen the file.');
-  if(path==='/api/artifact-download'){
+  if(path==='/api/artifact-download'||path==='/api/native-download'){
     if(!response.ok){const data=await response.json();throw new Error(data.error||'File download unavailable.');}
     if(response.headers.get('X-TraceForge-Recording-Id')!==identity)throw new Error('File response belongs to another recording.');
     const blob=await response.blob();if(!valid())throw new Error('Recording changed; reopen the file.');return blob;
+  }
+  if(path==='/api/native-event'&&response.ok){
+    const raw=await response.text();if(!valid())throw new Error('Recording changed; reopen the event.');return raw;
   }
   const data=await response.json();if(!valid())throw new Error('Recording changed; reopen the file.');
   if(!response.ok)throw new Error(data.error||'File bytes unavailable.');
@@ -646,6 +796,51 @@ function artifactControls(host,file){
   const check=()=>{if(!host.isConnected){artifactChecks.delete(check);return;}artifactAvailability().then(data=>{if(!host.isConnected)return;const found=(data.artifacts||[]).find(item=>item.path===file.path);artifact=found?.available===true&&typeof found.artifact_id==='string'?found:null;preview.disabled=!artifact;download.disabled=!artifact;status.textContent=artifact?'Original bytes available · '+found.bytes+' bytes · SHA-256 '+found.sha256:(found?.reason||'File bytes unavailable in this local service binding.');}).catch(error=>{if(host.isConnected)status.textContent=error.message;});};artifactChecks.add(check);queueMicrotask(check);
 }
 function inspectArchiveFile(file){const box=open(file.path||'Source archive file');box.append(section('Source file metadata',file));artifactControls(box,file);}
+function sourceEvidenceControls(){
+  if(artifactIsShared(p))return;
+  const compact=authoritative.bundle?.manifest?.extensions?.native_source_evidence;
+  const host=n('details',undefined,'f-export-coverage'),status=n('p','Open in the local viewer to access preserved originals.','f-source');
+  host.append(n('summary',compact?'Compact recording · original evidence':'Local import receipt'),status);
+  if(compact)host.append(n('p',compact.event_count+' recorded events indexed. This view and its portable export contain bounded previews. Import the native file locally to access exact event records and source bytes.'),section('Source evidence fingerprints',compact));
+  const download=btn('Download original native file',async()=>{
+    download.disabled=true;
+    try{const raw=await artifactRequest('/api/native-download');downloadExplanation(raw,download.dataset.name,'application/octet-stream');}
+    catch(error){status.textContent=error.message;}
+    finally{download.disabled=false;}
+  });
+  download.hidden=true;host.append(download);$('coverage').append(host);
+  const check=()=>{if(!host.isConnected){artifactChecks.delete(check);return;}if(!explanationService){host.hidden=!compact;return;}
+    artifactRequest('/api/native-evidence').then(data=>{
+      if(!host.isConnected)return;
+      const receipt=data.receipt;host.hidden=!compact&&!receipt;
+      if(!receipt){status.textContent='Originals unavailable in this local state. Import the native recording to restore access.';download.hidden=true;return;}
+      status.textContent=receipt.event_count+' exact normalized event records retained in local state.';
+      if(!host.querySelector('pre')&&!compact)host.append(section('Import receipt',receipt));
+      download.hidden=!receipt.source_file;
+      if(receipt.source_file)download.dataset.name=receipt.source_file.name;
+    }).catch(error=>{if(host.isConnected){status.textContent=error.message;download.hidden=true;}});};
+  artifactChecks.add(check);queueMicrotask(check);
+}
+function appendNativeEvent(box,id,event){
+  const compact=authoritative.bundle?.manifest?.extensions?.native_source_evidence;
+  if(!compact||!authoritative.bundle.events.some(row=>row.id===id)){
+    box.append(section('Exact original event',p.evidence_text?.[id]?.event??event),section('Exact original data',p.evidence_text?.[id]?.data??event.data));return;
+  }
+  box.append(section('Source event preview',event));
+  const status=n('p','Exact event records require a matching local native import.','f-source');
+  const reveal=btn('Load exact event',async()=>{
+    reveal.disabled=true;
+    try{
+      const raw=await artifactRequest('/api/native-event',id);
+      if(!box.isConnected)return;
+      status.textContent=raw.length>65536?'First 65,536 characters shown. Download the complete exact event below.':'Exact normalized event from preserved local evidence.';
+      box.append(section('Exact original event',raw.slice(0,65536)));
+      const save=btn('Download exact event',()=>downloadExplanation(raw,'event.jsonl','application/json'));
+      box.append(save);
+    }catch(error){if(box.isConnected){status.textContent=error.message;reveal.disabled=false;}}
+  });
+  reveal.disabled=!explanationService;box.append(status,reveal);
+}
 function buildArchiveInventory(){
   const source=p.bundle?.manifest?.source||{},inventory=source.archive_inventory;
   const exported=source.recording_export;
@@ -674,15 +869,12 @@ function buildArchiveInventory(){
 }
 
 function open(title){inspectorRefresh=null;$('detail-title').textContent=title;$('detail-body').replaceChildren();$('detail').hidden=false;$('detail').classList.remove('closing');root.classList.add('f-has-detail');return $('detail-body');}
-function inspectEvent(id){const e=events.get(id),box=open(id);if(!e){box.append(n('p','Original event unavailable'));return;}appendTelemetryEvidence(box,[id]);const sourceFile=(p.bundle?.manifest?.source?.archive_inventory||[]).find(file=>file.path===e.data?.source_path);if(sourceFile){box.append(btn('Inspect source file → '+sourceFile.path,()=>inspectArchiveFile(sourceFile),'f-reference'));artifactControls(box,sourceFile);}if(e.data?.source_session)box.append(section('Source session',e.data.source_session));const orcaView=typeof isOrcaCollection==='undefined'||isOrcaCollection,refs=orcaView?(story.correlations?.shared_references||[]).filter(ref=>(ref.event_ids||[]).includes(id)):[];if(refs.length)box.append(section('Recorded domain references',refs));box.append(section('Exact original event',p.evidence_text?.[id]?.event??e),section('Exact original data',p.evidence_text?.[id]?.data??e.data));for(const d of e.dependencies||[])box.append(btn('Dependency · '+d.provenance+' → '+d.event_id,()=>inspectEvent(d.event_id),'f-reference'));for(const ref of e.evidence_refs||[])box.append(btn('Evidence → '+ref,()=>inspectEvent(ref),'f-reference'));if(e.parent_id)box.append(btn('Recorded parent → '+e.parent_id,()=>inspectEvent(e.parent_id),'f-reference'));for(const item of artexRelationships)if([item.source_event_id,item.target_event_id,...(item.evidence_event_ids||[])].includes(id))box.append(btn(artexRelationshipLabel(item)+' → '+(item.label||item.id),()=>inspectArtexRelationship(item),'f-reference'));for(const edge of story.edges||[])if((edge.kind!=='content_correlation'||orcaView)&&(edge.source_event_id===id||edge.target_event_id===id))box.append(section('Relationship · '+edge.provenance,edge));}
+function inspectEvent(id){const e=events.get(id),box=open(id);if(!e){box.append(n('p','Original event unavailable'));return;}appendTelemetryEvidence(box,[id]);const sourceFile=(p.bundle?.manifest?.source?.archive_inventory||[]).find(file=>file.path===e.data?.source_path);if(sourceFile){box.append(btn('Inspect source file → '+sourceFile.path,()=>inspectArchiveFile(sourceFile),'f-reference'));artifactControls(box,sourceFile);}if(e.data?.source_session)box.append(section('Source session',e.data.source_session));const orcaView=typeof isOrcaCollection==='undefined'||isOrcaCollection,refs=orcaView?(story.correlations?.shared_references||[]).filter(ref=>(ref.event_ids||[]).includes(id)):[];if(refs.length)box.append(section('Recorded domain references',refs));appendNativeEvent(box,id,e);for(const d of e.dependencies||[])box.append(btn('Dependency · '+d.provenance+' → '+d.event_id,()=>inspectEvent(d.event_id),'f-reference'));for(const ref of e.evidence_refs||[])box.append(btn('Evidence → '+ref,()=>inspectEvent(ref),'f-reference'));if(e.parent_id)box.append(btn('Recorded parent → '+e.parent_id,()=>inspectEvent(e.parent_id),'f-reference'));for(const item of artexRelationships)if([item.source_event_id,item.target_event_id,...(item.evidence_event_ids||[])].includes(id))box.append(btn(artexRelationshipLabel(item)+' → '+(item.label||item.id),()=>inspectArtexRelationship(item),'f-reference'));for(const edge of story.edges||[])if((edge.kind!=='content_correlation'||orcaView)&&(edge.source_event_id===id||edge.target_event_id===id))box.append(section('Relationship · '+edge.provenance,edge));}
 function appendExplanation(box,m){const explanation=explanationFor(m,annotations);if(!explanation)return;box.append(section(explanation.label,explanation.text),section('Explanation basis',{basis:explanation.basis,source_path:explanation.source_path,...(explanation.generated?{provenance:explanation.provenance||p.explanations.provenance,bundle_sha256:p.explanations.bundle_sha256,binding:'File-declared bundle hash; browser has not cryptographically verified it',...(explanation.provenance?.created_at===null?{legacy:'Legacy annotation · generation time/profile version unavailable'}:{})}:{})}));for(const id of explanation.event_ids||[])box.append(btn('Explanation evidence → '+id,()=>inspectEvent(id),'f-reference'));}
 function inspect(m){selected=m.id;selectedActivity=m.activity_id;selectedCorrelation=null;selectedRelationship=null;drawDependencies();highlightCorrelationClips();const a=actors.get(m.actor_id),box=open(m.title||m.kind),identity=n('div',undefined,'f-detail-identity');identity.append(avatar(a),n('span',displayName(a)+' · '+displayRole(a)));appendTelemetryEvidence(box,m.event_ids||[]);appendExplanation(box,m);if(sourceSessionId(m,events))box.append(section('Source session',sessions.find(session=>session.id===sourceSessionId(m,events))||{id:sourceSessionId(m,events)}));box.append(identity,section('Message markers',m.semantic_tags||[]),section('Selected message',m.text||m.title),...(m.parameters!==null&&m.parameters!==undefined?[section('Parameters',m.parameters_text??m.parameters)]:[]),section('Timing and provenance',{timestamp:m.timestamp,offset_ms:m.offset_ms,timing_basis:m.timing_basis,playback_timing_basis:m.playback_timing_basis,recorded_offset_ms:m.recorded_offset_ms,provenance:m.provenance}));for(const id of m.event_ids||[])box.append(btn('Original evidence → '+id,()=>inspectEvent(id),'f-reference'));if(m.context?.length)box.append(section('Recorded conversation context',m.context.map(c=>({title:c.title,text:c.text,parameters:c.parameters_text??c.parameters,event_ids:c.event_ids,provenance:c.provenance}))));const actorRaw=n('details');actorRaw.append(n('summary','Recorded actor identity'),n('pre',json(a||{})));box.append(actorRaw);const activity=activities.find(x=>x.id===m.activity_id);if(activity)box.append(section('Evidence-derived activity',activity));document.querySelectorAll('.f-message').forEach(b=>b.classList.toggle('f-selected',b.dataset.id===selected||JSON.parse(b.dataset.messageIds||'[]').includes(selected)));inspectorRefresh=()=>inspect(m);}
 function stopAudio(){for(const src of activeSounds){try{src.stop();}catch{}}activeSounds.clear();}
 async function enableAudio(){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;audioContext??=new C();await audioContext.resume();if(p.notification_sound&&!soundBuffer){const data=p.notification_sound.split(',')[1],bytes=Uint8Array.from(atob(data),x=>x.charCodeAt(0));soundBuffer=await audioContext.decodeAudioData(bytes.buffer);}}
 function pop(delay=0){if(!sound||!audioContext)return;const now=audioContext.currentTime+delay,gain=audioContext.createGain();gain.connect(audioContext.destination);let src;if(soundBuffer){src=audioContext.createBufferSource();src.buffer=soundBuffer;gain.gain.value=.25;}else{src=audioContext.createOscillator();src.frequency.setValueAtTime(720,now);src.frequency.exponentialRampToValueAtTime(350,now+.07);gain.gain.setValueAtTime(.045,now);gain.gain.exponentialRampToValueAtTime(.001,now+.09);}src.connect(gain);activeSounds.add(src);src.onended=()=>activeSounds.delete(src);src.start(now);if(!soundBuffer)src.stop(now+.1);}
-function storyMarkerEntries(sourceMessages,activity){const ids=new Set(typeof activity==='string'?[activity]:activity.source_activity_ids||[activity.id]);return sourceMessages.filter(m=>ids.has(m.activity_id)).flatMap(m=>(m.semantic_tags||[]).filter(t=>['success','danger'].includes(t.kind)).map(tag=>({message:m,tag})));}
-function markerLabel(tag){return (tag.kind==='success'?'💡 ':'⚠ Danger · ')+tag.label;}
-function markStoryClip(clip,activity){const entries=storyMarkerEntries(messages,activity);if(!entries.length)return;const labels=entries.map(({tag})=>markerLabel(tag)),danger=entries.some(({tag})=>tag.kind==='danger'),success=entries.some(({tag})=>tag.kind==='success');clip.classList.add('f-story-marked');if(danger)clip.dataset.phase='exploitation';if(success)clip.dataset.outcome='success';clip.title=(clip.dataset.contact==='true'?(clip.dataset.label||activity.label)+' · Recorded target contact; no target execution duration':(activity.label||activity.kind)+' · '+activity.category+' · '+activity.timing)+' · '+labels.join(' · ')+' · Individual observations';clip.setAttribute('aria-label',clip.title);const caption=clip.querySelector('.f-point-caption');if(caption){caption.textContent=labels.join(' · ');caption.classList.add('f-story-marker-caption');}const marker=n('span',[...new Set(entries.map(({tag})=>tag.kind==='danger'?'⚠':'💡'))].join(' '),'f-story-marker');marker.setAttribute('aria-hidden','true');if(clip.classList.contains('f-story-point'))clip.firstChild.textContent='';clip.prepend(marker);}
 function selectedInEntry(entry){return entry.messages.some(m=>m.id===selected);}
 function appendMessageTags(button,sourceMessages){
   const tags=n('span',undefined,'f-semantic-tags'),seen=new Set();
@@ -807,10 +999,16 @@ function milestoneEntries(sourceMessages){
   const seen=new Set(),result=[];
   for(const message of sourceMessages){
     const source=(message.milestones||[]).filter(m=>m.provenance==='source_reported'&&m.basis==='explicit_source_outcome');
-    const inferred=textMode==='explained'?(annotations.get(message.id)?.milestones||[]).map(m=>({...m,provenance:'ai_inferred',basis:'AI-inferred suggestion'})):[];
-    for(const tag of [...(message.semantic_tags||[]),...[...source,...inferred].map(m=>({...m,kind:m.outcome}))]){
-    if(!['success','danger','attempt','failure','unconfirmed'].includes(tag.kind))continue;
-    const key=JSON.stringify([message.id,tag.kind,tag.label,tag.basis,tag.event_ids,tag.provenance]);
+    const recorded=message.semantic_tags||[];
+    const finding=recorded.some(tag=>tag.kind==='finding');
+    const annotation=annotations.get(message.id),rules=isRulesAnnotation(annotation);
+    const inferred=textMode==='explained'&&!finding?(annotation?.milestones||[]).map(m=>({
+      ...m,provenance:rules?'rules_inferred':'ai_inferred',basis:rules?'Local rules suggestion':'AI-inferred suggestion',
+      generation:annotation.provenance,
+    })):[];
+    for(const tag of [...recorded,...[...source,...inferred].map(m=>({...m,kind:m.outcome}))]){
+    if(!['success','danger','attempt','failure','unconfirmed','finding'].includes(tag.kind))continue;
+    const key=JSON.stringify([message.id,tag.kind,tag.label,tag.basis,tag.event_ids,tag.provenance,tag.generation]);
     if(seen.has(key))continue;
     seen.add(key);
     const actionId=actionPairs.get(message.id),invocation=messages.find(m=>m.id===actionId&&m.kind==='tool.start');
@@ -825,28 +1023,43 @@ function milestoneEntries(sourceMessages){
   return result;
 }
 function inspectMilestone(message,tag){
-  inspect(message);const box=$('detail-body');box.prepend(section(tag.provenance==='ai_inferred'?'AI-inferred milestone · verify against evidence':tag.provenance==='source_reported'?'Source-reported milestone':'Evidence-derived milestone',tag));
+  inspect(message);const box=$('detail-body');box.prepend(section(tag.kind==='finding'?'Saved finding claim · inspect evidence':tag.provenance==='rules_inferred'?'Local rules milestone · verify against evidence':tag.provenance==='ai_inferred'?'AI-inferred milestone · verify against evidence':tag.provenance==='source_reported'?'Source-reported milestone':'Evidence-derived milestone',tag));
   for(const id of tag.event_ids||[])box.append(btn('Milestone evidence → '+id,()=>inspectEvent(id),'f-reference'));
-  inspectorRefresh=()=>inspectMilestone(message,tag);
+  inspectorRefresh=()=>{
+    const currentTag=milestoneEntries([message]).find(entry=>entry.tag.kind===tag.kind&&
+      entry.tag.label===tag.label&&JSON.stringify(entry.tag.event_ids)===JSON.stringify(tag.event_ids))?.tag;
+    if(currentTag)inspectMilestone(message,currentTag);else inspect(message);
+  };
 }
 function renderMilestones(shown){
-  const host=$('milestone-list'),entries=milestoneEntries(shown),signature=JSON.stringify(entries.map(e=>e.key));
-  if(host.dataset.signature===signature)return;
+  const host=$('milestone-list'),entries=milestoneEntries(shown);
+  const queued=entries.length?0:(p.explanations?.annotations||[]).reduce((count,item)=>count+(item.milestones?.length||0),0);
+  const signature=JSON.stringify(entries.map(e=>e.key));
+  if(host.dataset.signature===signature&&host.dataset.queued===String(queued))return;
+  host.dataset.queued=String(queued);
   const follow=host.scrollHeight-host.scrollTop-host.clientHeight<40,oldTop=host.scrollTop;
   const previous=JSON.parse(host.dataset.signature||'[]'),keys=entries.map(e=>e.key);let common=0;
   while(common<previous.length&&common<keys.length&&previous[common]===keys[common])common++;
   if(!previous.length)host.replaceChildren();
   while(host.children.length>common)host.lastElementChild.remove();
   host.dataset.signature=signature;
-  if(!entries.length)host.append(n('p','Milestones appear as marked evidence is revealed.','f-milestone-empty'));
+  if(!entries.length)host.append(n('p',queued?queued+' suggested milestones loaded. Start playback or seek ahead in Explained mode to reveal their cards.':'Milestones appear as marked evidence is revealed.','f-milestone-empty'));
   for(const {message,tag,actor} of entries.slice(common)){
     const card=btn('',()=>inspectMilestone(message,tag),'f-milestone-card');card.dataset.kind=tag.kind;card.dataset.messageId=message.id;
     card.title=(tag.basis||'Recorded marker')+' · Individual observation';
     const identity=n('span',undefined,'f-milestone-identity');identity.append(avatar(actor),n('span',displayName(actor)));
-    const badge=n('span',({success:'★ Success',danger:'⚠ Attempt',attempt:'⚠ Attempt',failure:'× Failure',unconfirmed:'? Unconfirmed'})[tag.kind],'f-milestone-badge');
-    card.append(identity,n('strong',tag.label||'Recorded milestone','f-milestone-label'),n('small',tag.provenance==='ai_inferred'?'AI-inferred':tag.provenance==='source_reported'?'Source-reported':'Evidence-derived','f-milestone-provenance'),badge);
+    const badge=n('span',({success:'★ Success',danger:'⚠ Attempt',attempt:'⚠ Attempt',failure:'× Failure',unconfirmed:'? Unconfirmed',finding:'⚠ Finding'})[tag.kind],'f-milestone-badge');
+    card.append(identity,n('strong',tag.label||'Recorded milestone','f-milestone-label'),n('small',tag.kind==='finding'?'Saved finding claim':tag.provenance==='rules_inferred'?'Local rules':tag.provenance==='ai_inferred'?'AI-inferred':tag.provenance==='source_reported'?'Source-reported':'Evidence-derived','f-milestone-provenance'),badge);
     const stamp=n('time',message.timestamp?compactTimestamp(message.timestamp):'Time unavailable','f-milestone-time');
-    if(message.timestamp)stamp.dateTime=message.timestamp;stamp.title=message.timestamp||'Recorded timestamp unavailable';card.append(stamp);host.append(card);
+    if(message.timestamp)stamp.dateTime=message.timestamp;
+    stamp.title=message.timestamp||'Recorded timestamp unavailable';
+    if(observedActivityWindow&&Number.isFinite(message.recorded_offset_ms)){
+      const offset=message.recorded_offset_ms;
+      const inside=offset>=observedActivityWindow.start_ms&&offset<=observedActivityWindow.end_ms;
+      stamp.title+=' · '+(inside?'Activity elapsed ':'')+storylineDisplayClock(observedActivityWindow,offset,clock)+
+        ' · Evidence elapsed '+clock(message.recorded_offset_ms);
+    }
+    card.append(stamp);host.append(card);
   }
   host.scrollTop=follow?host.scrollHeight:oldTop;
 }
@@ -871,7 +1084,17 @@ function render(notify=false){
     const signature=[...identities.values()].map(x=>x.label).join('|');if(d.typing.dataset.preview!==signature){d.typing.replaceChildren(...[...identities.values()].map(({label,actor})=>{const pill=n('span',undefined,'f-typing-pill');pill.append(avatar(actor),n('span',label));const dots=n('span',undefined,'f-typing-dots');dots.append(n('i'),n('i'),n('i'));pill.append(dots);return pill;}));d.typing.dataset.preview=signature;}
     d.typing.classList.toggle('visible',playing&&performance.now()-Math.max(startedAt,lastArrival)>=typingDelay&&identities.size>0);
   }
-document.querySelectorAll('.f-story-cursor').forEach(c=>{c.hidden=f.time_mode==='review_sequence';c.style.left=storyFraction()*100+'%';});const storyHandle=storyHost.querySelector('.f-story-handle');if(storyHandle){storyHandle.setAttribute('aria-valuenow',String(Math.max(0,storyCursorRecordedAt())));storyHandle.setAttribute('aria-valuetext',clock(storyCursorRecordedAt())+' storyline cursor; evidence clock '+clock(position)+' recorded');}followStory();$('clock').textContent=untimed?'Recorded time unavailable':'Recorded '+clock(position)+' / '+clock(duration);$('review-clock').textContent=untimed?'Viewing '+clock(playPosition())+' / '+clock(playbackDuration()):isSmart()?'Viewing '+clock(reviewPosition)+' / '+clock(viewingDuration):'Viewing '+clock(position)+' / '+clock(duration);$('scrub').max=playbackDuration();$('scrub').value=Math.max(0,playPosition());$('scrub-label').textContent=untimed?'Source review sequence':isSmart()?'Viewing time':'Recorded elapsed time';$('scrub').setAttribute('aria-label',$('scrub-label').textContent);const segment=isSmart()?currentSegment():null;const recordedSpan=segment?segment.recorded_end_ms-segment.recorded_start_ms:0,viewingSpan=segment?segment.end_ms-segment.start_ms:0;$('pacing-note').textContent=untimed?'Source review sequence · reading order only; no recorded seconds invented':segment?.kind==='gap'&&recordedSpan>viewingSpan?seconds(recordedSpan)+' recorded · condensed to '+seconds(viewingSpan)+(activities.some(a=>a.category==='model'&&a.timing==='interval'&&Number.isFinite(a.start_ms)&&Number.isFinite(a.end_ms)&&a.end_ms>a.start_ms&&position>=a.start_ms&&position<a.end_ms)?' · Model in progress':activities.some(a=>a.category==='tool'&&a.timing==='interval'&&Number.isFinite(a.start_ms)&&Number.isFinite(a.end_ms)&&a.end_ms>a.start_ms&&position>=a.start_ms&&position<a.end_ms)?' · Tool in progress':' · Condensed wait'):segment?.kind==='hold'?'Reading hold · storyline cursor uses viewing pace; evidence clock held for review':isSmart()?'Smart viewing pace · reading order preserves original concurrency':'Recorded clock · arrivals buffered for reading; timestamps unchanged';$('counter').textContent=compact?compact.length+' / '+compactTotals[textMode]+' conversation entries':chatShown.length+' / '+playbackMessages.length+' messages';$('status').textContent=position<0?(messages[0]?.offset_ms>1000?'First event at '+clock(messages[0].offset_ms)+' · Next event skips the recorded idle interval':'Ready to review recorded evidence'):playPosition()>=playbackDuration()&&!pendingMessage()?'End of recorded flow':playing&&shownMessages().length>shown.length?'Presenting buffered recorded messages':playing?'Reviewing recorded flow':'Review paused';$('play').textContent=playing?'Ⅱ Pause':'▶ Recorded playback';root.classList.toggle('f-playing',playing);document.querySelectorAll('.f-story-clip').forEach(b=>{const a=renderedStoryActivities.get(b.dataset.id)||activities.find(a=>a.id===b.dataset.id);b.classList.toggle('f-future',position<(b.dataset.contact==='true'?Number(b.dataset.anchor):a?.start_ms??a?.end_ms??Infinity));});}
+  document.querySelectorAll('.f-story-cursor').forEach(c=>{c.hidden=f.time_mode==='review_sequence';c.style.left=storyFraction()*100+'%';});
+  const storyHandle=storyHost.querySelector('.f-story-handle');
+  if(storyHandle){
+    const cursor=storyCursorRecordedAt();
+    storyHandle.setAttribute('aria-valuenow',String(Math.max(0,cursor)));
+    storyHandle.setAttribute('aria-valuetext',storyClock(cursor)+' storyline cursor; evidence elapsed '+clock(cursor));
+  }
+  followStory();
+  $('clock').textContent=storylineProgress(position);
+  if(observedActivityWindow)$('clock').title='Evidence elapsed '+clock(position)+' / '+clock(duration);
+  $('review-clock').textContent=untimed?'Viewing '+clock(playPosition())+' / '+clock(playbackDuration()):isSmart()?'Viewing '+clock(reviewPosition)+' / '+clock(viewingDuration):'Viewing '+clock(position)+' / '+clock(duration);$('scrub').max=playbackDuration();$('scrub').value=Math.max(0,playPosition());$('scrub-label').textContent=untimed?'Source review sequence':isSmart()?'Viewing time':'Recorded elapsed time';$('scrub').setAttribute('aria-label',$('scrub-label').textContent);const segment=isSmart()?currentSegment():null;const recordedSpan=segment?segment.recorded_end_ms-segment.recorded_start_ms:0,viewingSpan=segment?segment.end_ms-segment.start_ms:0;$('pacing-note').textContent=untimed?'Source review sequence · reading order only; no recorded seconds invented':segment?.kind==='gap'&&recordedSpan>viewingSpan?seconds(recordedSpan)+' recorded · condensed to '+seconds(viewingSpan)+(activities.some(a=>a.category==='model'&&a.timing==='interval'&&Number.isFinite(a.start_ms)&&Number.isFinite(a.end_ms)&&a.end_ms>a.start_ms&&position>=a.start_ms&&position<a.end_ms)?' · Model in progress':activities.some(a=>a.category==='tool'&&a.timing==='interval'&&Number.isFinite(a.start_ms)&&Number.isFinite(a.end_ms)&&a.end_ms>a.start_ms&&position>=a.start_ms&&position<a.end_ms)?' · Tool in progress':' · Condensed wait'):segment?.kind==='hold'?'Reading hold · storyline cursor uses viewing pace; evidence clock held for review':isSmart()?'Smart viewing pace · reading order preserves original concurrency':'Recorded clock · arrivals buffered for reading; timestamps unchanged';$('counter').textContent=compact?compact.length+' / '+compactTotals[textMode]+' conversation entries':chatShown.length+' / '+playbackMessages.length+' messages';$('status').textContent=position<0?(activeStoryWindow()?'Ready to review observed activity':messages[0]?.offset_ms>1000?'First event at '+clock(messages[0].offset_ms)+' · Next event skips the recorded idle interval':'Ready to review recorded evidence'):playPosition()>=playbackDuration()&&!pendingMessage()?'End of recorded flow':playing&&shownMessages().length>shown.length?'Presenting buffered recorded messages':playing?'Reviewing recorded flow':'Review paused';$('play').textContent=playing?'Ⅱ Pause':'▶ Recorded playback';root.classList.toggle('f-playing',playing);document.querySelectorAll('.f-story-clip').forEach(b=>{const a=renderedStoryActivities.get(b.dataset.id)||activities.find(a=>a.id===b.dataset.id);b.classList.toggle('f-future',position<(b.dataset.contact==='true'?Number(b.dataset.anchor):a?.start_ms??a?.end_ms??Infinity));});}
 function seek(ms){stopAudio();startedAt=previous=lastArrival=performance.now();if(isSmart()){reviewPosition=ms;position=recordedAt(ms);}else position=ms;storyCursorAnchor={viewing_ms:reviewPosition,recorded_ms:position};visible.clear();shownMessages().forEach(m=>visible.add(m.id));for(const d of panels.values())d.lastCount=-1;render(false);}
 function revealOne(now){const next=pendingMessage();if(next&&scheduledAt(next)<=playPosition()&&(!lastArrival||now-lastArrival>=arrivalSpacing)){visible.add(next.id);lastArrival=now;if(textMode!=='explained'||next.bookkeeping!==true)pop();return true;}return false;}
 function tick(now){if(!playing)return;const delta=Math.min(100,Math.max(0,now-previous))*Number($('speed').value);if(isSmart()){let target=Math.min(viewingDuration,Math.max(0,reviewPosition)+delta);const next=pendingMessage();if(next)target=Math.min(target,Math.max(reviewPosition,scheduledAt(next)));reviewPosition=target;position=recordedAt(reviewPosition);}else position=Math.min(duration,Math.max(0,position)+delta);previous=now;revealOne(now);render();if(playPosition()>=playbackDuration()&&!pendingMessage()){playing=false;render();return;}frame=requestAnimationFrame(tick);}
@@ -890,7 +1113,7 @@ function inspectArtexRelationship(item){
   if(item.display_source_event_id||item.display_target_event_id)box.append(n('p','Arrow positions use recorded report/proof activity anchors for visibility. The native relationship endpoints and their source records remain authoritative.','f-source'),section('Display anchors',{source_event_id:item.display_source_event_id,target_event_id:item.display_target_event_id,basis:item.display_anchor_basis}));
   for(const id of [...new Set([item.source_event_id,item.target_event_id,...(item.evidence_event_ids||[]),item.display_source_event_id,item.display_target_event_id].filter(Boolean))]){
     box.append(btn('Inspect relationship evidence → '+id,()=>inspectEvent(id),'f-reference'));
-    const event=events.get(id);if(event)box.append(section('Exact source record · '+id,p.evidence_text?.[id]?.event??event));
+    const event=events.get(id);if(event)appendNativeEvent(box,id,event);
   }
   inspectorRefresh=()=>inspectArtexRelationship(item);
 }
@@ -1003,6 +1226,14 @@ function appendStoryRow(lane,rowActivities,contacts=[],annotationEntries=[]){
   const row=n('div',undefined,'f-story-row'),track=n('div',undefined,'f-story-track'),laneLabel=n('span',undefined,'f-source f-story-lane-label');
   row.dataset.laneId=lane.id;row.dataset.laneKind=lane.kind||'source';
   laneLabel.append(n('strong',lane.label||lane.id));
+  if(lane.worker_sessions){
+    const expanded=expandedWorkers.has(lane.id);
+    const toggle=btn(expanded?'Collapse sessions':'Expand sessions',()=>{
+      if(expanded)expandedWorkers.delete(lane.id);else expandedWorkers.add(lane.id);
+      buildStory();sizeStory();render(false);
+    },'f-reference');
+    toggle.setAttribute('aria-expanded',String(expanded));laneLabel.append(toggle);
+  }
   if(lane.detail)laneLabel.append(n('small',lane.detail));
   laneLabel.title=lane.detail||lane.label||lane.id;
   if(/^#[0-9a-f]{6}$/i.test(lane.accent||''))row.style.setProperty('--lane-accent',lane.accent);
@@ -1033,7 +1264,7 @@ function appendStoryRow(lane,rowActivities,contacts=[],annotationEntries=[]){
       clip.textContent=activity.timing==='clock_conflict'||activity.timing==='incomplete'?'◇':'◆';clip.append(n('span',label,'f-point-caption'));
     }
 
-    markStoryClip(clip,activity);decorateTelemetryClip(clip,activity);clip.classList.toggle('f-future',position<start);track.append(clip);
+    markStoryClip(clip,activity,messages);decorateTelemetryClip(clip,activity);clip.classList.toggle('f-future',position<start);track.append(clip);
   }
   storyHost.append(row);
 }
@@ -1042,7 +1273,7 @@ function buildStory(){
   const view=storyLaneView(story,f,storyLaneMode);
   storyHost.replaceChildren();dependencySvg=null;renderedStoryActivities=new Map();storyHost.dataset.laneMode=storyLaneMode;storyHost.dataset.axisMode=storyAxisMode;
   const axis=n('div',undefined,'f-story-axis'),ticks=n('div',undefined,'f-story-ticks');
-  axis.append(n('span',story.duration_ms?'Elapsed':'Timing unknown'),ticks);
+  axis.append(n('span',activeStoryWindow()?'Activity elapsed':observedActivityWindow?'Evidence elapsed':story.duration_ms?'Elapsed':'Timing unknown'),ticks);
   const handleTrack=n('div',undefined,'f-story-handle-track'),handle=n('div',undefined,'f-story-cursor f-story-handle');
   handle.tabIndex=0;handle.setAttribute('role','slider');handle.setAttribute('aria-label','Storyline recorded time');handle.setAttribute('aria-valuemin','0');handle.setAttribute('aria-valuemax',String(duration));handle.title='Drag to scrub recorded time; arrow keys move 1 second, Shift moves 10 seconds';
   handle.hidden=untimed;handleTrack.append(handle);axis.append(handleTrack);storyHost.append(axis);
@@ -1050,7 +1281,22 @@ function buildStory(){
   if(unknown.length)storyHost.append(n('p',unknown.length+' activities have unknown timing; inspect recording coverage.','f-source'));
   const axisLabel=f.time_mode==='review_sequence'?'Review sequence · cursor hidden':storyAxisMode==='condensed'?(storyIdleBreaks.length?'Condensed axis · '+storyIdleBreaks.length+' idle interval'+(storyIdleBreaks.length===1?'':'s'):'Condensed axis · no idle intervals'):'Recorded axis · linear elapsed time';
   $('time-mode').textContent=axisLabel+' · '+(view.mode==='logical'?'Logical entities':view.available?'Source identities · diagnostic rows':'Source identities · logical mapping unavailable');
-  for(const lane of view.lanes){const selectedActivities=lane.activities.filter(matchesSession),contacts=(lane.contacts||[]).filter(matchesSession);if(selectedActivities.length||contacts.length)appendStoryRow(lane,selectedActivities,contacts);}
+  for(const lane of view.lanes){
+    const selected=lane.activities.filter(matchesSession),contacts=(lane.contacts||[]).filter(matchesSession);
+    if(!selected.length&&!contacts.length)continue;
+    if(!lane.worker_sessions||!expandedWorkers.has(lane.id)){
+      appendStoryRow(lane,selected,contacts);continue;
+    }
+    const visibleIds=new Set(selected.flatMap(a=>a.source_activity_ids||[a.id]));
+    const assigned=new Set(Object.values(lane.worker_sessions).flat());
+    const visibleSources=activities.filter(a=>visibleIds.has(a.id));
+    appendStoryRow(lane,visibleSources.filter(a=>!assigned.has(a.id)),contacts);
+    for(const [session,ids] of Object.entries(lane.worker_sessions)){
+      const included=new Set(ids);
+      appendStoryRow({id:lane.id+'/'+session,label:session,kind:'session',accent:lane.accent},
+        visibleSources.filter(a=>included.has(a.id)));
+    }
+  }
   if(view.annotations.filter(matchesSession).length)appendStoryRow({id:'story:annotations',label:'Run annotations',detail:'Task, setup & source records',kind:'annotation'},view.annotations.filter(matchesSession),[],view.annotationEntries);
   for(const mode of ['logical','source'])$('story-lanes-'+mode)?.setAttribute('aria-pressed',String(storyLaneMode===mode));
   for(const mode of ['condensed','recorded'])$('story-axis-'+mode)?.setAttribute('aria-pressed',String(storyAxisMode===mode));
@@ -1077,11 +1323,18 @@ function setupStoryAxisModes(){
   }
   root.querySelector('.f-story-heading').append(group);
 }
-let explanationTimer=0,explanationDisposed=false,explanationCompleted=-1,explanationPreviewTimer=0,explanationPreviewSerial=0,explanationPreviewPending=true,explanationPreview=null,explanationCanRetry=false,explanationPollInFlight=null,explanationPollEpoch=0,explanationStarting=false,explanationOfflineBusy=false,explanationOfflineWaiting=false,explanationOfflinePollInFlight=null;
+let explanationTimer=0,explanationDisposed=false,explanationCompleted=-1,explanationPreviewTimer=0,explanationPreviewSerial=0,explanationPreviewPending=true,explanationPreview=null,explanationCanRetry=false,explanationPollInFlight=null,explanationPollEpoch=0,explanationStarting=false,explanationOfflineBusy=false,explanationOfflineWaiting=false,explanationOfflinePollInFlight=null,explanationOfflineState=null,explanationOfflineApplied=null;
 function explanationOffline(){return $('explanation-mode').value==='offline';}
-function refreshExplanationCoverage(){const counts=explanationCoverage(messages,annotations);$('explanation-coverage').textContent=counts.ai+' AI · '+counts.recorded+' recorded · '+counts.original+' original';}
+function refreshExplanationCoverage(){
+  const counts=explanationCoverage(messages,annotations),generated=[];
+  if(counts.rules)generated.push(counts.rules+' local rules');
+  if(counts.ai)generated.push(counts.ai+' AI');
+  $('explanation-coverage').textContent=[...generated,counts.recorded+' recorded',counts.original+' original'].join(' · ');
+  const detail=$('explanation-coverage-detail');
+  if(detail)detail.textContent='Explained chat coverage · '+[...generated,counts.recorded+' recorded descriptions',counts.original+' original text'].join(' · ')+'. Explained chat hides '+counts.bookkeeping+' known bookkeeping entries. All source messages remain available in Full / Original.';
+}
 function applyExplanationPackage(value){validatePackage(value);if(value.payload.bundle?.manifest?.run_id!==p.bundle?.manifest?.run_id||JSON.stringify(value.payload.bundle)!==JSON.stringify(p.bundle))throw new Error('Service recording changed; reopen the intended recording.');const replacement=value.payload.explanations;validateExplanations({...p,explanations:replacement});const next=new Map((replacement?.annotations||[]).map(a=>[a.message_id,a]));p.explanations=replacement;authoritative.explanations=replacement;annotations.clear();for(const [id,item] of next)annotations.set(id,item);const refreshInspector=inspectorRefresh;for(const data of panels.values())data.ids=[];render(false);if(refreshInspector&&!$('detail').hidden)refreshInspector();refreshExplanationCoverage();}
-function setExplanationBusy(value){explanationBusy=value;$('explanation-offline-start').disabled=value||explanationOfflineBusy||explanationOfflineWaiting||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-offline-cancel').disabled=value||explanationOfflineBusy||!explanationOfflineWaiting;setImportChooserDisabled(value);$('open-script').disabled=value;$('explanation-mode').disabled=value||explanationOfflineBusy;$('explanation-offline-export').disabled=!explanationOffline()||value||explanationOfflineBusy||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-offline-import').disabled=!explanationOffline()||value||explanationOfflineBusy||!explanationService;$('explanation-generate').disabled=explanationOffline()||explanationOfflineWaiting||value||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-cancel').disabled=!value||explanationOfflineBusy;$('explanation-retry').disabled=explanationOfflineWaiting||value||!explanationService||!explanationCanRetry;$('explanation-save').disabled=value||!explanationService;$('explanation-html').disabled=value||!explanationService;}
+function setExplanationBusy(value){explanationBusy=value;$('explanation-offline-start').disabled=value||explanationOfflineBusy||explanationOfflineWaiting||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-offline-cancel').disabled=value||explanationOfflineBusy||!explanationOfflineWaiting;$('explanation-offline-retry').hidden=!explanationOfflineState?.retryable;$('explanation-offline-retry').disabled=value||explanationOfflineBusy||!explanationOfflineState?.retryable;setImportChooserDisabled(value);$('open-script').disabled=value;$('explanation-mode').disabled=value||explanationOfflineBusy;$('explanation-offline-export').disabled=!explanationOffline()||value||explanationOfflineBusy||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-offline-import').disabled=!explanationOffline()||value||explanationOfflineBusy||!explanationService;$('explanation-generate').disabled=explanationOffline()||explanationOfflineWaiting||value||!explanationService||explanationPreviewPending||!explanationPreview?.targets;$('explanation-cancel').disabled=!value||explanationOfflineBusy;$('explanation-retry').disabled=explanationOfflineWaiting||value||!explanationService||!explanationCanRetry;$('explanation-save').disabled=value||!explanationService;$('explanation-html').disabled=value||!explanationService;}
 async function explanationAnnotations(epoch=explanationPollEpoch){const data=await explanationRequest('/api/annotations');if(explanationDisposed||epoch!==explanationPollEpoch)return;checkExplanationBinding(data);applyExplanationPackage({format:'traceforge-recording',version:1,payload:{...p,explanations:data.explanations??undefined},attachments});}
 async function explanationHistory(epoch=explanationPollEpoch){const data=await explanationRequest('/api/history');if(explanationDisposed||epoch!==explanationPollEpoch)return;const host=$('explanation-history');host.replaceChildren();for(const revision of (Array.isArray(data)?data.map(id=>({id})):data.revisions||data.history||[])){const row=n('div',undefined,'f-explanation-revision');row.append(n('span',(revision.created_at||revision.id||revision.revision_id)+' · '+(revision.annotation_count??revision.count??'saved')+' descriptions'),btn('Restore',async()=>{try{if(explanationBusy||explanationOfflineBusy||explanationOfflineWaiting)throw new Error('Wait for the current operation before restoring a revision.');await explanationRequest('/api/restore',{revision:revision.id||revision.revision_id});await explanationAnnotations();await explanationHistory();updateExplanationEstimate();}catch(error){$('explanation-status').textContent=error.message;}}));host.append(row);}if(!host.childElementCount)host.append(n('p','No earlier revisions in this session.'));}
 function startExplanationJob(){explanationStarting=true;explanationPollEpoch++;clearTimeout(explanationTimer);explanationCompleted=-1;explanationCanRetry=false;setExplanationBusy(true);$('explanation-progress').value=0;$('explanation-status').textContent='Starting…';return explanationPollEpoch;}
@@ -1089,14 +1342,108 @@ async function explanationPoll(epoch=explanationPollEpoch){if(explanationStartin
 
 function checkExplanationBinding(data){if(!data.recording_id||data.recording_id!==explanationService?.recording_id)throw new Error('Local service recording changed. Reopen the intended recording before generating descriptions.');}
 function explanationSelection(){const scope=$('explanation-scope').value,interval=scope==='interval';$('explanation-interval').hidden=!interval;const start=explanationTimestamp($('explanation-start').value),end=explanationTimestamp($('explanation-end').value);return {scope,include_milestones:$('explanation-milestones').checked,...(interval?{start_ms:start,end_ms:end}:{}),model:explanationOffline()?'gpt-6.1-sol':$('explanation-model').value.trim()||'preview-model',valid:!interval||(Number.isFinite(start)&&Number.isFinite(end)&&end>=start)};}
-function updateExplanationEstimate(){try{const origin=new URL($('explanation-endpoint').value.trim()).origin;$('explanation-provider').textContent='Provider: '+(origin==='https://api.openai.com'?'OpenAI':origin)+' · change endpoint in Optional details';}catch{$('explanation-provider').textContent='Provider: enter a valid endpoint in Optional details';}clearTimeout(explanationPreviewTimer);const serial=++explanationPreviewSerial,selection=explanationSelection();explanationPreviewPending=true;explanationPreview=null;setExplanationBusy(explanationBusy);if(!selection.valid){$('explanation-estimate').textContent='Enter a valid timestamp interval (seconds or hh:mm:ss).';return;}if(!explanationService){$('explanation-estimate').textContent='Start the local service to preview eligible messages and context size. No provider calls are made by preview.';return;}$('explanation-estimate').textContent='Checking eligible messages and context size…';explanationPreviewTimer=setTimeout(async()=>{try{const {valid,...body}=selection,data=await explanationRequest('/api/preview',body);if(explanationDisposed||serial!==explanationPreviewSerial)return;checkExplanationBinding(data);if(!Number.isInteger(data.targets)||data.targets<0||!Number.isInteger(data.batches)||data.batches<0||!Number.isFinite(data.request_bytes)||data.request_bytes<0)throw new Error('Invalid description preview from local service.');explanationPreview=data;explanationPreviewPending=false;if(data.targets===0&&!explanationBusy&&!explanationOfflineWaiting&&selection.scope==='missing'&&$('explanation-status').textContent==='Ready to improve missing descriptions in this recording.')$('explanation-status').textContent='No missing descriptions to improve. Use Optional details to regenerate.';$('explanation-estimate').textContent=data.profile.adapter_id+' profile v'+data.profile.version+' · '+data.targets+' eligible messages · '+data.batches+' batches · '+data.request_bytes.toLocaleString()+' bytes of request context (estimate, not a price). Selected messages, actor labels, descriptions and bounded recorded evidence (own event and up to 12 prior references) '+(explanationOffline()?'are included in the request queued for your Codex session.':'are sent to your provider. Provider charges may apply.')+' Full recording and request history are excluded.';setExplanationBusy(explanationBusy);}catch(error){if(explanationDisposed||serial!==explanationPreviewSerial)return;explanationPreviewPending=false;$('explanation-estimate').textContent='Preview failed: '+error.message;setExplanationBusy(explanationBusy);}},250);}
-$('improve-descriptions').onclick=()=>{$('explanation-panel').showModal();updateExplanationEstimate();if(explanationService){if(explanationBusy||(!explanationOffline()&&!explanationOfflineWaiting))explanationPoll();else explanationOfflinePoll();explanationHistory().catch(error=>{if(!explanationDisposed)$('explanation-status').textContent=error.message;});}};
+function updateExplanationEstimate(){try{const origin=new URL($('explanation-endpoint').value.trim()).origin;$('explanation-provider').textContent='Provider: '+(origin==='https://api.openai.com'?'OpenAI':origin)+' · change endpoint in Optional details';}catch{$('explanation-provider').textContent='Provider: enter a valid endpoint in Optional details';}clearTimeout(explanationPreviewTimer);const serial=++explanationPreviewSerial,selection=explanationSelection();explanationPreviewPending=true;explanationPreview=null;setExplanationBusy(explanationBusy);if(!selection.valid){$('explanation-estimate').textContent='Enter a valid timestamp interval (seconds or hh:mm:ss).';return;}if(!explanationService){$('explanation-estimate').textContent='Start the local service to preview eligible messages and context size. No provider calls are made by preview.';return;}$('explanation-estimate').textContent='Checking eligible messages and context size…';explanationPreviewTimer=setTimeout(async()=>{try{const {valid,...body}=selection,data=await explanationRequest('/api/preview',body);if(explanationDisposed||serial!==explanationPreviewSerial)return;checkExplanationBinding(data);if(!Number.isInteger(data.targets)||data.targets<0||!Number.isInteger(data.batches)||data.batches<0||!Number.isFinite(data.request_bytes)||data.request_bytes<0)throw new Error('Invalid description preview from local service.');explanationPreview=data;explanationPreviewPending=false;if(data.targets===0&&!explanationBusy&&!explanationOfflineWaiting&&selection.scope==='missing'&&$('explanation-status').textContent==='Ready to improve missing descriptions in this recording.')$('explanation-status').textContent='No missing descriptions to improve. Use Optional details to regenerate.';$('explanation-estimate').textContent=data.profile.adapter_id+' profile v'+data.profile.version+' · '+data.targets+' eligible messages · '+data.batches+' batches · '+data.request_bytes.toLocaleString()+' bytes of request context (estimate, not a price). Selected messages, actor labels, descriptions and bounded recorded evidence (own event and up to 12 prior references) '+(explanationOffline()?'are included in the request queued for the worker.':'are sent to your provider. Provider charges may apply.')+' Full recording and request history are excluded.';setExplanationBusy(explanationBusy);}catch(error){if(explanationDisposed||serial!==explanationPreviewSerial)return;explanationPreviewPending=false;$('explanation-estimate').textContent='Preview failed: '+error.message;setExplanationBusy(explanationBusy);}},250);}
+$('explanation-prompt-text').textContent=codexChatPrompt();
+$('explanation-copy-prompt').onclick=async()=>{
+  const status=$('explanation-copy-status');
+  try{
+    await navigator.clipboard.writeText(codexChatPrompt());
+    status.textContent='Copied!';
+  }catch{
+    status.textContent='Select the prompt and copy it manually.';
+  }
+};
+$('improve-descriptions').onclick=()=>{$('explanation-copy-status').textContent='';$('explanation-panel').showModal();updateExplanationEstimate();if(explanationService){if(explanationBusy||(!explanationOffline()&&!explanationOfflineWaiting))explanationPoll();else explanationOfflinePoll();explanationHistory().catch(error=>{if(!explanationDisposed)$('explanation-status').textContent=error.message;});}};
 $('explanation-close').onclick=()=>$('explanation-panel').close();$('explanation-panel').addEventListener('close',()=>{$('explanation-key').value='';});$('explanation-panel').addEventListener('cancel',()=>{$('explanation-key').value='';});
 for(const id of ['explanation-scope','explanation-start','explanation-end','explanation-model','explanation-endpoint','explanation-milestones'])$(id).oninput=updateExplanationEstimate;
 $('explanation-mode').onchange=()=>{$('explanation-key').value='';const offline=explanationOffline();$('explanation-api-fields').hidden=offline;$('explanation-api-actions').hidden=offline;$('explanation-offline-help').hidden=!offline;$('explanation-offline-actions').hidden=!offline;if(!explanationBusy){explanationPollEpoch++;clearTimeout(explanationTimer);$('explanation-status').textContent=offline?'Ready to improve missing descriptions in this recording.':'No provider calls occur until Generate descriptions is clicked.';}updateExplanationEstimate();if(explanationService)explanationOfflinePoll().then(()=>{if(!explanationDisposed&&!explanationOffline()&&!explanationOfflineWaiting)explanationPoll();});};
-async function explanationOfflinePoll(epoch=explanationPollEpoch,renderStatus=true){if(explanationDisposed||epoch!==explanationPollEpoch||explanationOfflineBusy||explanationBusy||explanationOfflinePollInFlight===epoch)return;clearTimeout(explanationTimer);explanationOfflinePollInFlight=epoch;try{const state=await explanationRequest('/api/offline-status');if(explanationDisposed||epoch!==explanationPollEpoch)return;checkExplanationBinding(state);if(!['none','waiting','complete','cancelled','failed'].includes(state.state))throw new Error('Invalid offline request status.');explanationOfflineWaiting=state.state==='waiting';setExplanationBusy(explanationBusy);$('explanation-progress').max=Math.max(1,state.total||1);$('explanation-progress').value=state.completed||0;if(renderStatus&&(explanationOffline()||explanationOfflineWaiting))$('explanation-status').textContent=explanationOfflineWaiting?'Waiting for Codex session. Action needed: send “Process pending descriptions in AgentStoryline” in your Codex chat. This queue does not notify or start Codex automatically. If you already asked, your session will save the results here. No file path is needed.'+(explanationOffline()?'':' Switch to Offline / Codex session to cancel this request.'):state.state==='complete'?'Descriptions updated. Review Explained text against original evidence.':state.state==='none'?'Ready to improve missing descriptions in this recording.':state.state+(state.error?' · '+state.error:'');if(state.state==='complete'){await explanationAnnotations(epoch);if(explanationDisposed||epoch!==explanationPollEpoch)return;await explanationHistory(epoch);if(explanationDisposed||epoch!==explanationPollEpoch)return;updateExplanationEstimate();}if(explanationOfflineWaiting)explanationTimer=setTimeout(()=>explanationOfflinePoll(epoch,renderStatus),1000);}catch(error){if(!explanationDisposed&&epoch===explanationPollEpoch){if(renderStatus)$('explanation-status').textContent=error.message;setExplanationBusy(explanationBusy);}}finally{if(explanationOfflinePollInFlight===epoch)explanationOfflinePollInFlight=null;}}
-$('explanation-offline-start').onclick=async()=>{let epoch;try{const selection=explanationSelection();if(explanationOfflineWaiting||!selection.valid||explanationPreviewPending||!explanationPreview?.targets)throw new Error('Select at least one message in a valid scope.');epoch=startOfflineOperation();const {valid,...body}=selection,data=await explanationRequest('/api/offline-start',body);if(explanationDisposed||epoch!==explanationPollEpoch)return;checkExplanationBinding(data);finishOfflineOperation(epoch);await explanationOfflinePoll(epoch);}catch(error){if(!explanationDisposed&&(epoch===undefined||epoch===explanationPollEpoch))$('explanation-status').textContent=error.message;}finally{if(epoch!==undefined)finishOfflineOperation(epoch);}};
+function explanationOfflineMessage(state){
+  const progress=(state.completed||0)+' / '+(state.total||0)+' completed';
+  if(state.reviewing_milestones)return 'Reviewing milestones across batches. All '+state.total+' descriptions are saved.';
+  if(state.state==='running')return (state.engine==='local'?'Local evidence worker running.':'Codex worker processing descriptions.')+' '+progress;
+  if(state.state==='waiting'){
+    if(state.engine==='local')return state.worker_kind==='local'?'Queued for the local evidence worker. '+progress:'Reconnect the local evidence worker to continue, or cancel and queue for Codex. '+progress;
+    if(state.engine==='codex-exec'&&state.worker_kind==='codex-exec')return 'Queued for the connected Codex CLI worker. '+progress;
+    if(state.delivery==='sending'||(state.worker_kind==='thread'&&!state.delivery))return 'Delivering the job notification to the connected Codex session. '+progress;
+    const intake='“'+codexChatPrompt()+'”';
+    const instruction='Send '+intake+' in your Codex chat.';
+    if(state.delivery==='acknowledged')return 'Codex queued the notification. If processing does not start, send '+intake+' in that chat. '+progress;
+    if(state.delivery==='queued')return 'Codex queued the notification but could not resume the session. Open that session or send '+intake+' in your Codex chat. '+progress;
+    if(state.delivery==='unsupported_thread')return 'The connected sub-agent cannot accept this notification. Send '+intake+' in your top-level Codex chat. '+progress;
+    if(state.delivery==='unconfirmed')return 'The Codex notification could not be confirmed. '+instruction+' '+progress;
+    if(state.delivery==='failed')return 'The Codex session notification failed. '+instruction+' '+progress;
+    return 'Waiting for Codex session. '+instruction+' '+progress;
+  }
+  if(state.state==='complete')return 'Descriptions updated. Review Explained text against original evidence.';
+  if(state.state==='none')return 'Ready to improve missing descriptions in this recording.';
+  if(state.state==='cancelled')return 'Offline job cancelled. '+progress;
+  return [state.error||'Offline job failed.',progress].join(' ');
+}
+function codexChatPrompt(){return 'Process pending descriptions in AgentStoryline';}
+function renderExplanationWorker(state){
+  const copy={
+    local:['Generate local descriptions','The connected local evidence worker uses recorded fields and rules. It runs without a model or API call.'],
+    'codex-exec':['Generate with Codex CLI','This starts a read-only Codex CLI job using its configured account. Bounded evidence is sent to Codex, and usage may apply.'],
+    thread:['Queue for connected Codex','AgentStoryline sends a notification to the connected Codex session. Results appear here when that session saves them.'],
+  }[state.worker_kind];
+  $('explanation-offline-start').textContent=copy?.[0]||'Queue for Codex';
+  $('explanation-worker-help').textContent=copy?.[1]||[state.worker_notice,'Queue the current recording, then paste this prompt into your Codex chat.'].filter(Boolean).join(' ');
+  $('explanation-chat-prompt').hidden=!!copy&&state.worker_kind!=='thread'&&!(state.state==='waiting'&&state.engine==='codex');
+}
+async function explanationOfflinePoll(epoch=explanationPollEpoch,renderStatus=true){
+  if(explanationDisposed||epoch!==explanationPollEpoch||explanationOfflineBusy||explanationBusy||explanationOfflinePollInFlight===epoch)return;
+  clearTimeout(explanationTimer);
+  explanationOfflinePollInFlight=epoch;
+  try{
+    const state=await explanationRequest('/api/offline-status');
+    if(explanationDisposed||epoch!==explanationPollEpoch)return;
+    checkExplanationBinding(state);
+    if(!['none','waiting','running','complete','cancelled','failed'].includes(state.state))throw new Error('Invalid offline request status.');
+    explanationOfflineState=state;
+    explanationOfflineWaiting=['waiting','running'].includes(state.state);
+    renderExplanationWorker(state);
+    setExplanationBusy(explanationBusy);
+    $('explanation-progress').max=Math.max(1,state.total||1);
+    $('explanation-progress').value=state.completed||0;
+    if(renderStatus&&(explanationOffline()||explanationOfflineWaiting)){
+      $('explanation-status').textContent=explanationOfflineMessage(state)+(explanationOfflineWaiting&&!explanationOffline()?' Switch to Offline / Codex session to cancel this request.':'');
+    }
+    // The final milestone revision can arrive after the last description batch.
+    const checkpoint=state.request_id+':'+state.completed+(state.state==='complete'?':final':'');
+    if(state.completed&&checkpoint!==explanationOfflineApplied){
+      await explanationAnnotations(epoch);
+      if(explanationDisposed||epoch!==explanationPollEpoch)return;
+      await explanationHistory(epoch);
+      if(explanationDisposed||epoch!==explanationPollEpoch)return;
+      explanationOfflineApplied=checkpoint;
+      updateExplanationEstimate();
+    }
+    if(explanationOfflineWaiting||(state.retryable&&explanationOffline()))explanationTimer=setTimeout(()=>explanationOfflinePoll(epoch,renderStatus),800);
+  }catch(error){
+    if(!explanationDisposed&&epoch===explanationPollEpoch){
+      if(renderStatus)$('explanation-status').textContent=error.message;
+      setExplanationBusy(explanationBusy);
+      if(explanationOfflineWaiting||explanationOfflineState?.completed)explanationTimer=setTimeout(()=>explanationOfflinePoll(epoch,renderStatus),2000);
+    }
+  }finally{
+    if(explanationOfflinePollInFlight===epoch)explanationOfflinePollInFlight=null;
+  }
+}
+$('explanation-offline-start').onclick=async()=>{let epoch;try{const selection=explanationSelection();if(explanationOfflineWaiting||!selection.valid||explanationPreviewPending||!explanationPreview?.targets)throw new Error('Select at least one message in a valid scope.');epoch=startOfflineOperation();$('explanation-status').textContent='Preparing the review request for '+explanationPreview.targets+' selected messages…';const {valid,...body}=selection,data=await explanationRequest('/api/offline-start',body);if(explanationDisposed||epoch!==explanationPollEpoch)return;checkExplanationBinding(data);finishOfflineOperation(epoch);await explanationOfflinePoll(epoch);}catch(error){if(!explanationDisposed&&(epoch===undefined||epoch===explanationPollEpoch))$('explanation-status').textContent=error.message;}finally{if(epoch!==undefined)finishOfflineOperation(epoch);}};
 $('explanation-offline-cancel').onclick=async()=>{const epoch=explanationPollEpoch;try{await explanationRequest('/api/offline-cancel',{});if(!explanationDisposed&&epoch===explanationPollEpoch)await explanationOfflinePoll(epoch);}catch(error){if(!explanationDisposed&&epoch===explanationPollEpoch)$('explanation-status').textContent=error.message;}};
+$('explanation-offline-retry').onclick=async()=>{
+  let epoch;
+  try{
+    epoch=startOfflineOperation();
+    const state=await explanationRequest('/api/offline-retry',{});
+    if(explanationDisposed||epoch!==explanationPollEpoch)return;
+    checkExplanationBinding(state);
+    finishOfflineOperation(epoch);
+    await explanationOfflinePoll(epoch);
+  }catch(error){
+    if(!explanationDisposed&&(epoch===undefined||epoch===explanationPollEpoch))$('explanation-status').textContent=error.message;
+  }finally{if(epoch!==undefined)finishOfflineOperation(epoch);}
+};
 function startOfflineOperation(){if(explanationBusy||explanationOfflineBusy||!explanationOffline()||!explanationService)throw new Error('Wait for the current operation or connect the local service first.');explanationOfflineBusy=true;explanationPollEpoch++;clearTimeout(explanationTimer);setExplanationBusy(true);return explanationPollEpoch;}
 function finishOfflineOperation(epoch){if(explanationDisposed||epoch!==explanationPollEpoch)return;explanationOfflineBusy=false;setExplanationBusy(false);}
 $('explanation-offline-export').onclick=async()=>{let epoch;try{const selection=explanationSelection();if(!selection.valid||explanationPreviewPending||!explanationPreview?.targets)throw new Error('Select at least one message in a valid scope.');const targetCount=explanationPreview.targets;epoch=startOfflineOperation();const {valid,...body}=selection,response=await fetch('/api/offline-request',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-TraceForge-Token':explanationService.token},body:JSON.stringify({...body,recording_id:explanationService.recording_id})}),raw=await response.text();if(explanationDisposed||epoch!==explanationPollEpoch)return;const data=JSON.parse(raw);if(!response.ok)throw new Error(data.error||'Request export failed.');if(data.format!=='traceforge-explanation-request-set'||!Array.isArray(data.requests)||typeof data.request_id!=='string')throw new Error('Invalid offline request from local service.');downloadExplanation(raw,'agentstoryline-explanation-request-'+data.request_id.replace(/[^a-zA-Z0-9_-]/g,'').slice(0,12)+'.json','application/json');$('explanation-status').textContent='Exported '+data.requests.length+' request batches for '+targetCount+' messages. Find the file in your browser downloads (or chosen save location). Ask Codex in this session to process it and return the response-set JSON, then import that file.';}catch(error){if(!explanationDisposed&&(epoch===undefined||epoch===explanationPollEpoch))$('explanation-status').textContent=error.message;}finally{if(epoch!==undefined){finishOfflineOperation(epoch);explanationOfflinePoll(epoch,false);}}};
@@ -1121,26 +1468,52 @@ if(declaredAdapter(p)==='orcareplay'&&sessions.length>1){
   const note=n('p','Combined review of '+sessions.length+' user-selected sessions. Filtering preserves the recording clock and original evidence.','f-source f-collection-note');control.after(note);
   select.onchange=()=>{sessionFilter=select.value;buildStory();buildPanels();render();};
 }
-buildArchiveInventory();const explanationCounts=explanationCoverage(messages,annotations);$('coverage').append(n('p','Explained chat coverage: '+explanationCounts.ai+' AI explanations · '+explanationCounts.recorded+' recorded description fallbacks · '+explanationCounts.original+' original text fallbacks. '+explanationCounts.bookkeeping+' known bookkeeping entries are hidden from Explained chat. Every source message remains available in Full / Original mode; original evidence and source playback clocks are preserved.'));setupStoryAxisModes();setupStoryLaneModes();buildArtexRelationshipStrip();buildHandoffStrip();buildStory();for(const note of [...(f.notes||[]),...(story.notes||[]),...(p.bundle?.manifest?.completeness?.gaps||[])])$('coverage').append(n('p',note));$('coverage').append(n('p','Typing and responding indicators preview recorded actors in the presentation, not live telemetry. Playback spaces message arrivals by at least 750 ms at every speed; recorded pacing may buffer arrivals while its source clock advances. Smart pacing is a presentation schedule for reading. Its storyline cursor glides between recorded points while the evidence clock and markers retain source timing. The storyline axis can condense long intervals with no recorded activity independently from playback pacing; its break markers retain exact recorded boundaries. Original timestamps, activity intervals, concurrency and timeline positions remain evidence-derived. Staggered messages are reading order and do not establish new causality. Untimed recordings use source review sequence; viewing durations are never invented recorded timings.'));$('coverage').append(section('Coverage',p.bundle?.manifest?.completeness||{}));for(const chapter of story.chapters||[]){const card=n('div',undefined,'f-chapter');card.append(n('strong',chapter.title),n('p',chapter.summary),n('small','Basis: '+chapter.basis));for(const id of chapter.event_ids||[])card.append(btn('Evidence → '+id,()=>inspectEvent(id),'f-reference'));$('coverage').append(card);}const provenance=n('details');provenance.append(n('summary','Complete analysis provenance'),n('pre',json(p.narrative||{})));$('coverage').append(provenance);const replay=n('details');replay.append(n('summary','Procedural replay plan · review only'));for(const step of p.replay?.steps||[]){const card=n('details');card.append(n('summary',step.id+' · '+(step.title||step.kind||'Replay step')),n('pre',p.replay_steps_text?.[step.id]??json(step)));for(const id of step.event_ids||step.evidence_refs||[])card.append(btn('Source evidence → '+id,()=>inspectEvent(id),'f-reference'));replay.append(card);}if(!p.replay?.steps?.length)replay.append(n('pre',json(p.replay||{})));$('coverage').append(replay);$('manifest').onclick=()=>open('Original manifest').append(section('Exact manifest',p.manifest_text||p.bundle?.manifest||{}));buildParticipants();sound=preferences?.sound??Boolean(p.notification_sound);$('sound').textContent=sound?'Sound on':'Sound off';$('sound').setAttribute('aria-pressed',String(sound));buildPanels();setupStoryNavigation();
+sourceEvidenceControls();buildArchiveInventory();const explanationCoverageDetail=n('p');explanationCoverageDetail.id='explanation-coverage-detail';$('coverage').append(explanationCoverageDetail);refreshExplanationCoverage();setupStoryAxisModes();setupStoryLaneModes();buildArtexRelationshipStrip();buildHandoffStrip();buildStory();for(const note of [...(f.notes||[]),...(story.notes||[]),...(p.bundle?.manifest?.completeness?.gaps||[])])$('coverage').append(n('p',note));$('coverage').append(n('p','Typing and responding indicators preview recorded actors in the presentation, not live telemetry. Playback spaces message arrivals by at least 750 ms at every speed; recorded pacing may buffer arrivals while its source clock advances. Smart pacing is a presentation schedule for reading. Its storyline cursor glides between recorded points while the evidence clock and markers retain source timing. The storyline axis can condense long intervals with no recorded activity independently from playback pacing; its break markers retain exact recorded boundaries. Original timestamps, activity intervals, concurrency and timeline positions remain evidence-derived. Staggered messages are reading order and do not establish new causality. Untimed recordings use source review sequence; viewing durations are never invented recorded timings.'));$('coverage').append(section('Coverage',p.bundle?.manifest?.completeness||{}));for(const chapter of story.chapters||[]){const card=n('div',undefined,'f-chapter');card.append(n('strong',chapter.title),n('p',chapter.summary),n('small','Basis: '+chapter.basis));for(const id of chapter.event_ids||[])card.append(btn('Evidence → '+id,()=>inspectEvent(id),'f-reference'));$('coverage').append(card);}const provenance=n('details');provenance.append(n('summary','Complete analysis provenance'),n('pre',json(p.narrative||{})));$('coverage').append(provenance);const replay=n('details');replay.append(n('summary','Procedural replay plan · review only'));for(const step of p.replay?.steps||[]){const card=n('details');card.append(n('summary',step.id+' · '+(step.title||step.kind||'Replay step')),n('pre',p.replay_steps_text?.[step.id]??json(step)));for(const id of step.event_ids||step.evidence_refs||[])card.append(btn('Source evidence → '+id,()=>inspectEvent(id),'f-reference'));replay.append(card);}if(!p.replay?.steps?.length)replay.append(n('pre',json(p.replay||{})));$('coverage').append(replay);$('manifest').onclick=()=>{const compact=p.bundle?.manifest?.extensions?.native_source_evidence;open(compact?'Compact recording manifest':'Original manifest').append(section(compact?'Presentation manifest':'Exact manifest',p.manifest_text||p.bundle?.manifest||{}));};buildParticipants();sound=preferences?.sound??Boolean(p.notification_sound);$('sound').textContent=sound?'Sound on':'Sound off';$('sound').setAttribute('aria-pressed',String(sound));buildPanels();setupStoryNavigation();
 dispose=()=>{if(storyDrag){storyDrag.playing=false;finishStoryDrag(false);}explanationDisposed=true;clearTimeout(explanationTimer);clearTimeout(explanationPreviewTimer);explanationPreviewSerial++;$('explanation-key').value='';playing=false;cancelAnimationFrame(frame);stopAudio();audioContext?.close().catch(()=>{});cancelAnimationFrame(storyLayoutFrame);storyResizeObserver?.disconnect();for(const [type,fn,options] of storyListeners){if(type==='window-resize')window.removeEventListener('resize',fn);else storyViewport?.removeEventListener(type,fn,options);}};
 setupImport();
 }
 function reset(payload,files,label){const previous=current,oldFiles=attachments;const design=document.getElementById('design').value,speed=document.getElementById('speed').value,pace=document.getElementById('pacing').value,preferences={textMode:document.querySelector('[data-text-mode][aria-pressed="true"]')?.dataset.textMode,chatMode:document.querySelector('[data-chat-mode][aria-pressed="true"]')?.dataset.chatMode||'compact',sound:document.getElementById('sound').getAttribute('aria-pressed')==='true',storyZoom:Number(document.getElementById('lanes').dataset.zoom)||1,storyFollow:document.getElementById('story-follow')?.getAttribute('aria-pressed')!=='false',storyLaneMode:document.getElementById('lanes').dataset.laneMode||'logical',storyAxisMode:document.getElementById('lanes').dataset.axisMode||'condensed'},savedLayout=document.querySelector('[data-layout][aria-pressed="true"]').dataset.layout,savedView=document.querySelector('[data-view][aria-pressed="true"]').dataset.view;dispose();document.getElementById('tf-flow').replaceWith(template.cloneNode(true));document.getElementById('explanation-panel').replaceWith(explanationTemplate.cloneNode(true));try{attachments=files;if(payload!==previous)telemetryMode='story';current=payload;initialize(payload,preferences);renderSourceBadge(payload);}catch(error){dispose();attachments=oldFiles;document.getElementById('tf-flow').replaceWith(template.cloneNode(true));document.getElementById('explanation-panel').replaceWith(explanationTemplate.cloneNode(true));current=previous;initialize(previous,preferences);for(const [id,value] of [['design',design],['speed',speed],['pacing',pace]]){const el=document.getElementById(id);el.value=value;el.dispatchEvent(new Event('change'));}document.querySelector('[data-layout="'+savedLayout+'"]').click();document.querySelector('[data-view="'+savedView+'"]').click();throw new Error('Recording has an unsupported or malformed presentation structure.');}for(const [id,value] of [['design',design],['speed',speed],['pacing',pace]]){const el=document.getElementById(id);el.value=value;el.dispatchEvent(new Event('change'));}document.querySelector('[data-layout="'+savedLayout+'"]').click();document.querySelector('[data-view="'+savedView+'"]').click();document.getElementById('import-status').textContent=label+' · file-supplied provenance · paused';}
 function validatePackage(value){if(value?.format!=='traceforge-recording'||value.version!==1)throw new Error('Choose an AgentStoryline portable recording version 1; native sources require the local viewer service.');let count=0;function walk(x,depth){if(++count>1000000||depth>48)throw new Error('Recording structure exceeds import limits.');if(typeof x==='number'&&!Number.isFinite(x))throw new Error('Non-finite recording number.');if(typeof x==='string'&&x.length>32*1024*1024)throw new Error('Recording text exceeds import limits.');if(x&&typeof x==='object')for(const child of Object.values(x))walk(child,depth+1);}walk(value,0);const p=value.payload;if(!p||!Array.isArray(p.flow?.messages)||!Array.isArray(p.flow?.actors)||!Array.isArray(p.bundle?.events)||!Array.isArray(p.storyline?.activities)||!Array.isArray(p.storyline?.lanes))throw new Error('Recording is missing flow or original evidence.');for(const list of [p.flow.messages,p.flow.actors,p.bundle.events,p.storyline.activities,p.storyline.lanes]){if(list.length>5000)throw new Error('Recording exceeds 5,000 entries per presentation collection.');const ids=new Set();for(const item of list){if(!item||typeof item!=='object'||typeof item.id!=='string'||ids.has(item.id))throw new Error('Recording contains invalid or duplicate identifiers.');ids.add(item.id);}}for(const m of p.flow.messages){if(typeof m.kind!=='string'||typeof m.actor_id!=='string'||!Number.isFinite(m.offset_ms))throw new Error('Invalid message fields.');}if(p.notification_sound&&!/^data:audio\/wav;base64,[A-Za-z0-9+/=]+$/.test(p.notification_sound))throw new Error('Only embedded WAV notification audio is supported.');validateExplanations(p);const files=value.attachments||[];if(!Array.isArray(files)||files.length>20||files.some(f=>typeof f.name!=='string'||f.name.length>180||typeof f.text!=='string'||f.text.length>1024*1024||f.language!=='python'))throw new Error('Invalid script attachments.');return value;}
 async function openNativeRecording(file,selectedFiles=[file]){
-  const files=nativeImportFiles(selectedFiles,document.getElementById('open-recording').dataset.importKind);
+  const files=nativeImportFiles(selectedFiles,document.getElementById('open-recording').dataset.importKind,explanationService?.indexed_tar_limit_mib);
   if(!explanationService||!explanationServiceOrigin(window.location))throw new Error('Native recordings, including OTLP JSON and OrcaReplay .orca ZIP or plain tar archives, need the local viewer. Run: python3 agentstoryline.py viewer /path/to/recording, then open its local URL.');
-  const before=current,service=explanationService,identity=service.recording_id,uploads=[];
-  for(const source of files){const bytes=new Uint8Array(await source.arrayBuffer());let binary='';for(let start=0;start<bytes.length;start+=32768)binary+=String.fromCharCode(...bytes.subarray(start,start+32768));uploads.push({filename:source.name,source_base64:btoa(binary)});}
+  const before=current,service=explanationService,identity=service.recording_id;
+  let registered;
+  if(files.length===1){
+    const importId=crypto.randomUUID();showImportProgress('Uploading recording…');await importPaint();
+    const stopProgress=pollNativeImport(importId,service);
+    let response;try{response=await fetch('/api/import-native?import_id='+encodeURIComponent(importId),{method:'POST',credentials:'same-origin',headers:{
+      'Content-Type':'application/octet-stream','X-TraceForge-Token':service.token,
+      'X-TraceForge-Filename':encodeURIComponent(file.name),'X-TraceForge-Recording-Id':identity
+    },body:file});
+    registered=await response.json();}finally{stopProgress();}
+    if(response.ok){showImportProgress('Preparing viewer…');await importPaint();}
+    if(!response.ok)throw new Error(registered.error||'Native recording import failed.');
+  }else{
+    const uploads=[];
+    for(const source of files){const bytes=new Uint8Array(await source.arrayBuffer());let binary='';for(let start=0;start<bytes.length;start+=32768)binary+=String.fromCharCode(...bytes.subarray(start,start+32768));uploads.push({filename:source.name,source_base64:btoa(binary)});}
+    if(current!==before||service!==explanationService||identity!==service.recording_id)throw new Error('Recording changed; open the files again.');
+    registered=await explanationRequest('/api/import-native',{files:uploads});
+  }
   if(current!==before||service!==explanationService||identity!==service.recording_id)throw new Error('Recording changed; open the files again.');
-  const registered=await explanationRequest('/api/import-native',uploads.length>1?{files:uploads}:uploads[0]);
   if(typeof registered.recording_id!=='string')throw new Error('Import returned no recording identity.');
   service.recording_id=registered.recording_id;service.source=registered.source;
-  try{const value=validatePackage(await explanationRequest('/api/recording'));reset(value.payload,value.attachments||[],files.length>1?files.length+' Orca sessions · combined view':file.name);}catch(error){explanationService=null;throw new Error('Native recording imported but viewer refresh failed. Reload the local viewer: '+error.message);}
+  if(registered.paged||embedded.paging){
+    showImportProgress('Opening imported recording…');
+    window.location.assign('/?opening=import');
+    navigatingAfterImport=true;
+    return;
+  }
+  try{const raw=await explanationRequest('/api/recording');if(!importProgress.hidden){showImportProgress('Building recording view…');await importPaint();}const value=validatePackage(raw);reset(value.payload,value.attachments||[],files.length>1?files.length+' Orca sessions · combined view':file.name);}catch(error){explanationService=null;throw new Error('Native recording imported but viewer refresh failed. Reload the local viewer: '+error.message);}
 }
 function setupImportPicker(){
   const byId=id=>document.getElementById(id),trigger=byId('import-recording'),picker=trigger.closest('.f-import-picker'),choices=byId('import-source-choices'),input=byId('open-recording'),buttons=[...choices.querySelectorAll('button')];
-  byId('export-recording').onclick=exportLoadedRecording;
+  const exportButton=byId('export-recording');
+  if(current?.bundle?.manifest?.extensions?.native_source_evidence){
+    exportButton.textContent='Export compact recording';
+    exportButton.title='Download the compact AgentStoryline view. Exact source bytes are available in Recording coverage.';
+  }
+  exportButton.onclick=exportLoadedRecording;
   const close=focus=>{choices.hidden=true;trigger.setAttribute('aria-expanded','false');if(focus)trigger.focus();};
   const open=()=>{if(trigger.disabled)return;choices.hidden=false;trigger.setAttribute('aria-expanded','true');};
   trigger.onclick=()=>choices.hidden?open():close(false);
@@ -1149,9 +1522,9 @@ function setupImportPicker(){
   for(const button of buttons)button.onclick=()=>{input.accept=button.dataset.accept;input.multiple=button.dataset.importKind==='orcareplay';input.dataset.importKind=button.dataset.importKind;byId('import-status').textContent=input.multiple?'Choose 1–16 OrcaReplay session files · multiple files open as a combined review (32 MiB total)':'Choose a recording from '+button.querySelector('strong').textContent;close(false);input.value='';input.click();};
   byId('tf-flow').addEventListener('click',event=>{if(!choices.hidden&&!picker.contains(event.target))close(false);});
 }
-function setupImport(){setupTelemetry();setupShare();setupImportPicker();const status=document.getElementById('import-status');document.getElementById('open-recording').onchange=async event=>{const file=event.target.files[0];if(!file)return;if(importInFlight){status.textContent='Wait for the current recording import to finish.';return;}importInFlight=true;setImportChooserDisabled(true);status.textContent='Importing '+file.name+'…';try{if(explanationBusy)throw new Error('Wait for generation to finish or cancel it before opening another recording.');if(event.target.files.length>1){await openNativeRecording(file,Array.from(event.target.files));return;}if(/(?:\.tar(?:\.zst)?|\.orca(?:\.zip)?|\.zip|\.jsonl)$/i.test(file.name)){
+function setupImport(){setupTelemetry();setupShare();setupImportPicker();const status=document.getElementById('import-status');document.getElementById('open-recording').onchange=async event=>{const file=event.target.files[0];if(!file)return;if(importInFlight){status.textContent='Wait for the current recording import to finish.';return;}importInFlight=true;setImportChooserDisabled(true);status.textContent='Importing '+file.name+'…';try{if(explanationBusy)throw new Error('Wait for generation to finish or cancel it before opening another recording.');if(event.target.files.length>1){await openNativeRecording(file,Array.from(event.target.files));return;}if((explanationService&&/\.json$/i.test(file.name))||/(?:\.tar(?:\.zst)?|\.orca(?:\.zip)?|\.zip|\.jsonl)$/i.test(file.name)){
 await openNativeRecording(file);return;
-}if(file.size>128*1024*1024)throw new Error('Recording must be at most 128 MiB.');const rawFileText=await file.text(),decoded=JSON.parse(rawFileText);if(decoded?.format!=='traceforge-recording'){await openNativeRecording(file);return;}let value=validatePackage(decoded);if(explanationBusy)throw new Error('Wait for generation to finish or cancel it before opening another recording.');if(explanationService){try{const registered=await explanationRequest('/api/recording',{recording_json:rawFileText});if(typeof registered.recording_id!=='string')throw new Error('Service registration did not return a recording identity.');const synchronized=validatePackage(await explanationRequest('/api/recording'));explanationService.recording_id=registered.recording_id;explanationService.source=registered.source||null;value=synchronized;}catch(error){if(/busy|running/i.test(error.message))throw error;explanationService=null;reset(value.payload,value.attachments||[],file.name);document.getElementById('import-status').textContent='Opened locally · explanation service synchronization failed: '+error.message;return;}}reset(value.payload,value.attachments||[],file.name);}catch(error){document.getElementById('import-status').textContent='Open failed: '+error.message;document.getElementById('open-recording').value='';}finally{importInFlight=false;setImportChooserDisabled(explanationBusy);}};document.getElementById('open-script').onchange=async event=>{const file=event.target.files[0];if(!file)return;if(importInFlight){status.textContent='Wait for the current recording import to finish.';event.target.value='';return;}setImportChooserDisabled(true);event.target.disabled=true;try{if(!file.name.toLowerCase().endsWith('.py')||file.size>1024*1024||attachments.length>=20)throw new Error('Choose a .py file up to 1 MiB (maximum 20 attachments).');const recording=current,next=[...attachments,{name:file.name.slice(0,180),language:'python',text:await file.text()}];if(recording!==current)throw new Error('Recording changed; add the script again.');if(explanationService){const registered=await explanationRequest('/api/attachments',{attachments:next});if(registered.recording_id!==explanationService.recording_id||recording!==current)throw new Error('Recording changed while saving script attachments.');}attachments=next;renderFiles();status.textContent='Added '+file.name+' for inspection only · never executed';}catch(error){status.textContent=error.message;}finally{setImportChooserDisabled(explanationBusy);event.target.disabled=explanationBusy;event.target.value='';}};renderFiles();}
+}if(file.size>128*1024*1024)throw new Error('Recording must be at most 128 MiB.');const rawFileText=await file.text(),decoded=JSON.parse(rawFileText);if(decoded?.format!=='traceforge-recording'){await openNativeRecording(file);return;}const value=validatePackage(decoded);reset(value.payload,value.attachments||[],file.name);}catch(error){document.getElementById('import-status').textContent='Open failed: '+error.message;document.getElementById('open-recording').value='';}finally{importInFlight=navigatingAfterImport;if(!navigatingAfterImport)importProgress.hidden=true;setImportChooserDisabled(explanationBusy);}};document.getElementById('open-script').onchange=async event=>{const file=event.target.files[0];if(!file)return;if(importInFlight){status.textContent='Wait for the current recording import to finish.';event.target.value='';return;}setImportChooserDisabled(true);event.target.disabled=true;try{if(!file.name.toLowerCase().endsWith('.py')||file.size>1024*1024||attachments.length>=20)throw new Error('Choose a .py file up to 1 MiB (maximum 20 attachments).');const recording=current,next=[...attachments,{name:file.name.slice(0,180),language:'python',text:await file.text()}];if(recording!==current)throw new Error('Recording changed; add the script again.');if(explanationService){const registered=await explanationRequest('/api/attachments',{attachments:next});if(registered.recording_id!==explanationService.recording_id||recording!==current)throw new Error('Recording changed while saving script attachments.');}attachments=next;renderFiles();status.textContent='Added '+file.name+' for inspection only · never executed';}catch(error){status.textContent=error.message;}finally{setImportChooserDisabled(explanationBusy);event.target.disabled=explanationBusy;event.target.value='';}};renderFiles();}
 async function exportLoadedRecording(){
   const button=document.getElementById('export-recording'),recording=current,service=explanationService,identity=service?.recording_id;
   if(button.disabled||!hasLoadedRecording())return;
@@ -1169,7 +1542,7 @@ async function exportLoadedRecording(){
     if(JSON.stringify(packageValue.payload.bundle)!==JSON.stringify(recording.bundle))throw new Error('The service has a different recording. Reload it before exporting.');
     const name=String(recording.bundle.manifest.run_id).replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)||'recording',url=URL.createObjectURL(new Blob([raw],{type:'application/json'})),link=document.createElement('a');
     link.href=url;link.download=name+'.agentstoryline.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    document.getElementById('import-status').textContent='Exported AgentStoryline recording';
+    document.getElementById('import-status').textContent=recording.bundle.manifest.extensions?.native_source_evidence?'Exported compact recording · original bytes are separate':'Exported AgentStoryline recording';
   }catch(error){document.getElementById('import-status').textContent='Export failed: '+error.message;}
   finally{setImportChooserDisabled(explanationBusy);}
 }
@@ -1206,11 +1579,19 @@ function setupShare(){
 
 function setupTelemetry(){
   const $=id=>document.getElementById(id),host=$('telemetry-controls');if(!host)return;
-  host.hidden=declaredAdapter(current)!=='artex'||!hasLoadedRecording();if(host.hidden)return;
+  host.hidden=Boolean(embedded.paging)||declaredAdapter(current)!=='artex'||!hasLoadedRecording();if(host.hidden)return;
   const attached=Boolean(current.telemetry),connected=Boolean(explanationService&&explanationServiceOrigin(window.location));
+  const legacyCompact=bundle=>Boolean(bundle?.manifest?.extensions?.native_source_evidence&&!bundle.manifest.extensions.telemetry_match_evidence);
+  const reimportPrimary=legacyCompact(current.bundle);
   $('telemetry-view').parentElement.hidden=!attached;$('telemetry-view').hidden=!attached;$('telemetry-view').value=telemetryMode;$('telemetry-view').disabled=importInFlight||explanationBusy;
   $('telemetry-status').textContent=connected?(attached?'OrcaRouter telemetry attached · export preserves both sources. Import the exported recording to restore the attachment.':'Attach OrcaRouter .orca or .orca.zip exports to this Artex recording.'):'Attachment requires the local viewer service. Open its local URL to attach OrcaRouter .orca or .orca.zip files; saved attachments remain viewable offline.';
-  $('attach-telemetry').disabled=explanationBusy||importInFlight;
+  if(reimportPrimary){
+    $('telemetry-status').textContent=(attached?'This saved attachment used compact previews. ':'')+'Re-import the original Artex archive to match OrcaRouter telemetry using exact recorded content.';
+  }else if(attached&&legacyCompact(current.telemetry.bundle)){
+    $('telemetry-status').textContent='This saved attachment used compact OrcaRouter previews. Attach the original OrcaRouter files again to match using exact recorded content.';
+  }
+  $('attach-telemetry').dataset.requiresReimport=String(reimportPrimary);
+  $('attach-telemetry').disabled=explanationBusy||importInFlight||reimportPrimary;
   $('improve-descriptions').disabled=telemetryMode!=='story';$('improve-descriptions').title=telemetryMode==='story'?'':'Switch to Story to improve Artex descriptions.';
   $('telemetry-view').onchange=()=>{telemetryMode=$('telemetry-view').value;reset(current,attachments,'Telemetry view: '+telemetryMode);};
   $('attach-telemetry').onclick=()=>{if(!connected){$('telemetry-status').textContent='Start the local viewer service and open its local URL to attach OrcaRouter telemetry.';return;}$('telemetry-files').click();};
@@ -1235,6 +1616,136 @@ function setupTelemetry(){
 }
 
 function renderFiles(){const host=document.getElementById('script-files');host.replaceChildren();for(const file of attachments){const box=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre'),button=document.createElement('button');summary.textContent=file.name+' · Python · inspect only';pre.textContent=file.text;button.textContent='Download script';button.onclick=()=>{const url=URL.createObjectURL(new Blob([file.text],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download=file.name.split(/[\\/]/).at(-1)||'replay.py';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};box.append(summary,pre,button);host.append(box);}}
+async function initializePagedRecording(recording){
+  if(!importProgress.hidden)await importPaint();
+  let id=recording.paging.recording_id;
+  const provisionalId=id,byId=key=>document.getElementById(key);
+  let verificationPending=Boolean(recording.paging.verification_pending),verificationFailure=null;
+  let verifyResolve,verifyReject,pollTimer,disposed=false,boundService=null,boundIdentity=null;
+  const verification=verificationPending?new Promise((resolve,reject)=>{verifyResolve=resolve;verifyReject=reject;}):Promise.resolve();
+  // Keep the background rejection handled until an exact-evidence click awaits it.
+  verification.catch(()=>{});
+  const notice=document.createElement('span');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
+  const verifiedControls=[];
+  const applyVerification=()=>{
+    for(const control of verifiedControls){
+      if(control.tagName==='A'){
+        if(verificationPending||verificationFailure){control.removeAttribute('href');control.setAttribute('aria-disabled','true');}
+        else{control.href=control.dataset.verifiedHref;control.removeAttribute('aria-disabled');}
+      }else control.disabled=verificationPending||Boolean(verificationFailure)||control.dataset.unavailable==='true';
+    }
+    if(verificationPending)notice.textContent='Verifying source archive… Pages are ready to review; exports and analysis unlock after verification.';
+    else if(verificationFailure)notice.textContent='Archive verification failed: '+verificationFailure;
+  };
+  const waitForVerification=async()=>{await verification;if(verificationFailure)throw new Error(verificationFailure);};
+  const getEvidence=async(path,params={})=>{
+    if(!explanationService)throw new Error('Waiting for the local viewer connection.');
+    const response=await fetch(path,{method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':'application/json','X-TraceForge-Token':explanationService.token},
+      body:JSON.stringify({recording_id:id,...params})});
+    if(!response.ok)throw new Error((await response.json()).error||'Source evidence is unavailable.');
+    return response;
+  };
+  const downloadSource=async()=>{
+    await waitForVerification();
+    const status=await (await getEvidence('/api/native-evidence')).json();
+    if(!status.receipt?.source_file)throw new Error('The original archive requires its matching local import.');
+    const blob=await (await getEvidence('/api/native-download')).blob();
+    const link=document.createElement('a'),url=URL.createObjectURL(blob);
+    link.href=url;link.download=status.receipt.source_file.name;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  const hasSource=recording.payload.native_source_receipt||recording.payload.bundle.manifest.extensions?.native_source_evidence;
+  const presentation=participantPresentation({...recording.payload.flow,participants:recording.paging.summary.participants});
+  const app=window.mountPagedViewer({initialPage:recording,...presentation,listParticipants,deriveChatEntities,
+    displayClock:storylineDisplayClock,
+    compactChatVisible,compactChatEntries,explanationMode,formatExplanation:explanationFor,
+    markClip:markStoryClip,downloadSource:hasSource?downloadSource:null,
+    exactEvent:async eventId=>{await waitForVerification();return (await getEvidence('/api/native-event',{event_id:eventId})).text();}});
+  window.addEventListener('pagehide',event=>{if(!event.persisted){disposed=true;clearTimeout(pollTimer);app.dispose();}});
+  renderSourceBadge(recording.payload);
+  byId('design').onchange=()=>{
+    const root=byId('tf-flow'),value=byId('design').value;
+    root.classList.toggle('f-spotlight',value==='spotlight');root.classList.toggle('f-dark',value==='dark');
+  };
+  setupImport();
+  byId('open-script').closest('label').hidden=true;
+  const save=byId('export-recording');
+  save.after(notice);verifiedControls.push(save);
+  const share=byId('share-recording');if(share)verifiedControls.push(share);
+  for(const control of byId('coverage').querySelectorAll('button'))if(control.textContent==='Download original native file')verifiedControls.push(control);
+  const canExport=recording.paging.summary.portable_export_available!==false;
+  save.title=canExport?'Download every page and the saved descriptions as one recording.':'This recording exceeds the portable export limits.';
+  if(!canExport){save.textContent='Portable export unavailable';save.dataset.unavailable='true';}
+  save.onclick=()=>{
+    if(!canExport||verificationPending||verificationFailure)return;
+    const link=document.createElement('a');
+    link.href='/api/viewer/export?'+new URLSearchParams({recording_id:id});
+    link.download='recording.agentstoryline.json';link.click();
+  };
+  if(recording.paging.summary.full_view_available){
+    const full=document.createElement('a');
+    full.href='/?view=full';full.textContent='Full analysis view';full.className='f-paging-link';
+    full.title='Load the full recording for description review, telemetry, and analysis tools.';
+    full.dataset.verifiedHref=full.getAttribute('href');verifiedControls.push(full);
+    save.after(full);
+    const improve=byId('improve-descriptions');
+    improve.hidden=false;verifiedControls.push(improve);
+    improve.onclick=()=>{if(!verificationPending&&!verificationFailure)window.location.assign('/?view=full#improve-descriptions');};
+  }
+  applyVerification();
+  const pollVerification=async()=>{
+    if(disposed||!verificationPending)return;
+    try{
+      const response=await fetch('/api/index-status?'+new URLSearchParams({recording_id:provisionalId}),{credentials:'same-origin'});
+      const status=await response.json();
+      if(disposed)return;
+      if(explanationService!==boundService||explanationService?.recording_id!==boundIdentity)throw new Error('Recording changed. Reopen the intended recording.');
+      if(!response.ok||status.state==='failed'||status.state==='error')throw new Error(status.error||'Source archive could not be verified. Reopen the original recording.');
+      if(status.state==='ready'||status.state==='verified'){
+        if(typeof status.recording_id!=='string'||!status.recording_id)throw new Error('Verification returned no recording identity.');
+        id=status.recording_id;verificationPending=false;
+        if(explanationService)explanationService.recording_id=id;
+        notice.textContent='Source archive verified.';setImportChooserDisabled(explanationBusy);applyVerification();verifyResolve();
+        if(status.has_annotations){
+          notice.textContent='Source archive verified · saved descriptions are available. ';
+          const reopen=document.createElement('a');reopen.href='/';reopen.textContent='Reopen to load saved descriptions';notice.append(reopen);
+        }
+        return;
+      }
+    }catch(error){
+      verificationPending=false;verificationFailure=error.message;setImportChooserDisabled(explanationBusy);applyVerification();verifyReject(error);return;
+    }
+    pollTimer=setTimeout(pollVerification,1000);
+  };
+  setImportChooserDisabled(true);
+  try{
+    const response=await fetch('/api/session',{credentials:'same-origin'}),session=await response.json();
+    const belongsToView=session.recording_id===id||(verificationPending&&session.preview_id===id);
+    if(!response.ok||!belongsToView||!session.token)throw new Error('Recording changed. Reload to open the active recording.');
+    explanationService=session;boundService=session;boundIdentity=session.recording_id;explanationBusy=Boolean(session.busy);
+    setImportChooserDisabled(explanationBusy||verificationPending);applyVerification();
+  }catch(error){byId('import-status').textContent=error.message;}
+  if(verificationPending)pollVerification();
+}
+
+if(embedded.paging){
+  initializePagedRecording(embedded).finally(()=>{importProgress.hidden=true;});
+  return;
+}
+(async()=>{
+if(!importProgress.hidden)await importPaint();
 initialize(initial);
+if(!importProgress.hidden)importPaint().then(()=>{importProgress.hidden=true;});
+if(explanationServiceOrigin(window.location)&&new URLSearchParams(window.location.search).get('view')==='full'){
+  const back=document.createElement('a');
+  back.href='/';back.textContent='Paged timeline';back.className='f-paging-link';
+  document.getElementById('export-recording').after(back);
+  if(window.location.hash==='#improve-descriptions')document.getElementById('improve-descriptions').click();
+}
+const loadedDescriptions=initial.explanations?.annotations?.length||0;
+const loadedMilestones=(initial.explanations?.annotations||[]).reduce((count,item)=>count+(item.milestones?.length||0),0);
+if(loadedDescriptions)document.getElementById('import-status').textContent=loadedDescriptions+' descriptions and '+loadedMilestones+' suggested milestones loaded · Text → Explained · start playback to reveal them';
 if(explanationServiceOrigin(window.location))fetch('/api/session',{credentials:'same-origin'}).then(response=>response.ok?response.json():null).then(session=>{if(current!==initial||session?.service!=='traceforge-explanations'||typeof session.token!=='string'||typeof session.recording_id!=='string')return;explanationService=session;explanationBusy=Boolean(session.busy);bindExplanationService();}).catch(error=>{document.getElementById('explanation-connection').textContent='Local service unavailable: '+error.message;});
+})();
 })();

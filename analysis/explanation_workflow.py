@@ -5,7 +5,7 @@ from pathlib import Path
 
 from analysis.explanations import build_explanation_request, validate_explanations
 from core.bundle import read_json, validate_bundle
-from web.recording import MAX_BYTES
+from web.recording import LOCAL_VIEWER_ROWS, MAX_BYTES, MAX_DEPTH, MAX_NODES, MAX_TEXT, STANDALONE_ROWS
 
 
 def _bounded_json(source, *, limit=MAX_BYTES):
@@ -18,9 +18,9 @@ def _bounded_json(source, *, limit=MAX_BYTES):
     def check(item, depth=0):
         nonlocal count
         count += 1
-        if count > 1000000 or depth > 48:
+        if count > MAX_NODES or depth > MAX_DEPTH:
             raise ValueError('recording structure exceeds import limits')
-        if isinstance(item, str) and len(item) > 32 * 1024 * 1024:
+        if isinstance(item, str) and len(item) > MAX_TEXT:
             raise ValueError('recording text exceeds import limits')
         if isinstance(item, dict):
             for child in item.values():
@@ -44,14 +44,30 @@ def _destinations(inputs, outputs):
             raise FileExistsError('output already exists: ' + str(path))
 
 
-def load_portable(source):
+def _validate_portable_bundle(bundle):
+    # validate_bundle only reads its input. Artifact references belong to the
+    # native evidence store, so omit just their envelopes from this view.
+    def envelope(row):
+        if isinstance(row, dict) and 'artifact_refs' in row:
+            return {key: value for key, value in row.items() if key != 'artifact_refs'}
+        return row
+
+    validate_bundle(dict(bundle, manifest=envelope(bundle.get('manifest')),
+                         events=[envelope(event) for event in bundle['events']]))
+
+
+def load_portable(source, *, local_viewer=False):
     """Validate portable envelopes and core structure without opening artifacts.
 
     Artifact references are preserved but not resolved or checksum-verified.
     Only their reserved manifest/event envelopes are removed in a validation
     copy, never nested evidence or the original package.
     """
-    package = _bounded_json(source)
+    return validate_portable_package(_bounded_json(source), local_viewer=local_viewer)
+
+
+def validate_portable_package(package, *, local_viewer=False):
+    """Validate a package whose representation has already passed JSON limits."""
     if (not isinstance(package, dict) or set(package) != {'format', 'version', 'payload', 'attachments'}
             or package['format'] != 'traceforge-recording' or type(package['version']) is not int
             or package['version'] != 1):
@@ -59,18 +75,14 @@ def load_portable(source):
     payload = package['payload']
     if not isinstance(payload, dict) or not all(isinstance(payload.get(k), dict) for k in ('bundle', 'narrative', 'storyline', 'flow')):
         raise ValueError('portable recording requires bundle, narrative, storyline and flow objects')
+    row_limit = LOCAL_VIEWER_ROWS if local_viewer else STANDALONE_ROWS
     for key, owner in [('messages', payload['flow']), ('actors', payload['flow']),
                        ('events', payload['bundle']), ('activities', payload['storyline']), ('lanes', payload['storyline'])]:
-        if not isinstance(owner.get(key), list) or len(owner[key]) > 5000:
-            raise ValueError('portable recording collections require at most 5000 rows')
+        if not isinstance(owner.get(key), list) or len(owner[key]) > row_limit:
+            raise ValueError(f'portable recording collections require at most {row_limit} rows')
         if any(not isinstance(row, dict) for row in owner[key]):
             raise ValueError('portable recording collection rows must be objects')
-    core = copy.deepcopy(payload['bundle'])
-    if isinstance(core.get('manifest'), dict):
-        core['manifest'].pop('artifact_refs', None)
-    for event in core['events']:
-        event.pop('artifact_refs', None)
-    validate_bundle(core)
+    _validate_portable_bundle(payload['bundle'])
     if 'telemetry' in payload:
         from analysis.telemetry import validate_telemetry_attachment
         from adapters.registry import source_identity
@@ -84,12 +96,7 @@ def load_portable(source):
         if (not isinstance(events, list) or len(events) > 5000
                 or any(not isinstance(event, dict) for event in events)):
             raise ValueError('telemetry requires at most 5000 event objects')
-        telemetry_core = copy.deepcopy(telemetry_bundle)
-        if isinstance(telemetry_core.get('manifest'), dict):
-            telemetry_core['manifest'].pop('artifact_refs', None)
-        for event in telemetry_core['events']:
-            event.pop('artifact_refs', None)
-        validate_bundle(telemetry_core)
+        _validate_portable_bundle(telemetry_bundle)
         validate_telemetry_attachment(payload['bundle'], attachment)
     attachments = package['attachments']
     if not isinstance(attachments, list) or len(attachments) > 20:

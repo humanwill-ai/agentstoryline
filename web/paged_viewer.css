@@ -1,0 +1,162 @@
+#tf-flow.f-paged [hidden] {
+  display: none !important;
+}
+
+#tf-flow.f-paged .f-board {
+  display: block;
+}
+
+#tf-flow.f-paged.f-paged-multi .f-board {
+  display: grid;
+}
+
+#tf-flow.f-paged.f-paged-multi .f-page-conversation:not([data-entity]) {
+  grid-column: 1 / -1;
+}
+
+#tf-flow.f-paged .f-page-conversation .f-page-chat-stream {
+  height: clamp(16rem, 57vh, 48rem);
+  max-height: none;
+  scrollbar-gutter: stable;
+  padding: 14px 20px;
+}
+
+#tf-flow.f-paged .f-page-chat-stream > div {
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
+}
+
+#tf-flow.f-paged.f-terminal .f-page-chat-stream .f-message-row[data-kind=prompt] {
+  flex-direction: row;
+}
+
+#tf-flow.f-paged.f-terminal .f-page-chat-stream .f-message-row > .f-message {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 600px) {
+  #tf-flow.f-paged .f-page-conversation .f-page-chat-stream {
+    padding: 12px 9px;
+  }
+}
+
+#tf-flow.f-paged .f-page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 12px;
+}
+
+#tf-flow.f-paged .f-page-indicator {
+  flex: 1 0 12rem;
+  font-weight: 600;
+}
+
+#tf-flow.f-paged .f-page-status {
+  flex-basis: 100%;
+}
+
+#tf-flow.f-paged .f-page-status:empty {
+  display: none;
+}
+
+#tf-flow.f-paged .f-page-stream {
+  height: clamp(16rem, 57vh, 48rem);
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  background: var(--f-surface);
+  border: 1px solid var(--f-line);
+  border-radius: 8px;
+}
+
+#tf-flow.f-paged .f-page-heading {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+  background: var(--f-raised);
+  border-bottom: 1px solid var(--f-line);
+}
+
+#tf-flow.f-paged .f-page-event {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  padding: 10px 12px;
+  text-align: left;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+#tf-flow.f-paged .f-page-event:focus-visible {
+  outline-offset: -3px;
+}
+
+#tf-flow.f-paged .f-page-event[aria-pressed=true],
+#tf-flow.f-paged .f-page-event.f-page-playing {
+  box-shadow: inset 3px 0 var(--f-lime);
+  background: var(--f-raised);
+}
+
+#tf-flow.f-paged .f-page-number {
+  color: var(--f-muted);
+  flex: 0 0 4ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+#tf-flow.f-paged .f-page-event-description {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#tf-flow.f-paged .f-page-event-title {
+  font-weight: 600;
+}
+
+#tf-flow.f-paged .f-page-event-title,
+#tf-flow.f-paged .f-page-preview,
+#tf-flow.f-paged .f-page-event-description .f-source {
+  overflow-wrap: anywhere;
+}
+
+#tf-flow.f-paged .f-page-finding {
+  font-weight: 600;
+  color: var(--f-danger);
+}
+
+#tf-flow.f-paged .f-tag-finding {
+  color: var(--f-danger);
+  background: var(--f-danger-bg);
+}
+
+#tf-flow.f-paged .f-page-finding-button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+#tf-flow.f-paged .f-page-finding-button small {
+  color: var(--f-muted);
+}
+
+#tf-flow.f-paged #detail-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#tf-flow.f-paged .f-event-page {
+  min-height: 100%;
+}
+
+#tf-flow.f-paged .f-page-finding-button[data-kind=finding] {
+  color: var(--f-danger);
+  background: var(--f-danger-bg);
+  border-color: var(--f-danger);
+}

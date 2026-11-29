@@ -258,6 +258,10 @@ def prepare_share(package, options=None):
         if isinstance(value, dict):
             result = {}
             for k, child in value.items():
+                # Source-derived matching hashes and request IDs must not outlive
+                # redaction, including copies inside encoded presentation JSON.
+                if k == 'telemetry_match_evidence':
+                    continue
                 result_key = text(k) if free and not (path == ('payload', 'bundle', 'manifest', 'source') and k == 'adapter') else k
                 if result_key in result:
                     raise ValueError('redaction would merge evidence field names; source requires manual review')
@@ -293,6 +297,7 @@ def prepare_share(package, options=None):
     had_telemetry = 'telemetry' in share_source['payload']
     share_source['payload'].pop('telemetry', None)
     share_source['payload'].pop('telemetry_views', None)
+    share_source['payload'].pop('native_source_receipt', None)
     result = walk(share_source)
     omitted['attachments'] = len(package['attachments'])
     result['attachments'] = []
@@ -313,6 +318,10 @@ def prepare_share(package, options=None):
                    'evidence': 'redacted; source original remains separate',
                    'annotations': 'redacted-existing-not-regenerated'}
     manifest = p['bundle']['manifest']
+    extensions = manifest.get('extensions', {})
+    if 'native_source_evidence' in extensions:
+        extensions['native_source_evidence'] = {'kind': 'compact-native-view',
+                                               'event_count': len(p['bundle']['events'])}
     original_source = manifest.get('source')
     if isinstance(original_source, dict):
         manifest['source'] = {**original_source, 'sanitization': declaration}

@@ -73,6 +73,31 @@ class ReleaseCandidateTests(unittest.TestCase):
                  for p in self.snapshot.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
+    def test_exact_review_skill_files_verify_without_opening_agents_boundary(self):
+        for name in builder.REVIEW_SKILL_FILES:
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("Synthetic reviewed skill material\n")
+        with patch.object(builder, "PUBLIC_FILES", self.paths + builder.REVIEW_SKILL_FILES):
+            snapshot = self.root / "with-skill"
+            builder.build_public_source(snapshot, source_root=self.source)
+            verifier.verify_release_candidate(snapshot)
+            for name in (".agents/private.md", ".agents/skills/private/SKILL.md",
+                         ".agents/skills/agentstoryline-review/references/private.md"):
+                with self.subTest(name=name):
+                    path = snapshot / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("Synthetic exclusion canary")
+                    with self.assertRaises(ValueError):
+                        verifier.verify_release_candidate(snapshot)
+                    path.unlink()
+                    # Remove only the test's empty unapproved directory.
+                    if name == ".agents/skills/private/SKILL.md":
+                        path.parent.rmdir()
+            for name in (".agents", ".agents/skills", ".agents/skills/agentstoryline-review"):
+                with self.subTest(manifest_file=name), self.assertRaises(ValueError):
+                    verifier._safe_path(name)
+
     def test_content_tampering_is_detected(self):
         path = self.snapshot / "LICENSE"
         original = path.read_bytes()

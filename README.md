@@ -6,7 +6,7 @@ AI agents can perform thousands of actions across model conversations, tool call
 
 **AgentStoryline is a local-first viewer that turns agent recordings into an interactive timeline and chat.** It supports recordings captured at the agent level and model telemetry captured at the AI gateway level. Explore either source on its own, or combine supported sources—currently Artex recordings with OrcaRouter telemetry—to connect agent activity with model exchanges. Inspect original evidence and optionally use AI to add short, evidence-linked descriptions that make the flow easier to follow.
 
-**v0.2.0 is a viewer: playback never executes recorded commands or tools.** [Download v0.2.0](https://github.com/humanwill-ai/agentstoryline/releases/tag/v0.2.0) or read the [release notes](docs/RELEASE_NOTES_V0_2.md). Source agents and telemetry systems remain independent projects.
+**v0.3.0 is a viewer: playback never executes recorded commands or tools.** Read the [v0.3.0 release notes](docs/RELEASE_NOTES_V0_3.md) for the source update and measured performance gains. Source agents and telemetry systems remain independent projects.
 
 <img src="docs/assets/agentstoryline-overview.png" alt="AgentStoryline Spotlight theme showing a synthetic Artex storyline and recorded conversation" width="900">
 
@@ -18,13 +18,19 @@ Python 3.10+ and the standard library are sufficient for the viewer. Native Arte
 
 `agentstoryline.py` is the preferred command. The compatibility entry point `traceforge.py`, existing `.traceforge.json` files, bundle schema identifiers and local saved-description state remain supported. Compatibility identifiers and original source evidence retain their existing names.
 
-The application version is `0.2.0`:
+The application version is `0.3.0`:
 
 ```bash
 python3 agentstoryline.py --version
 ```
 
-See the [v0.2.0 notes](docs/RELEASE_NOTES_V0_2.md), [changelog](CHANGELOG.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md). Maintainers can use the [release commands](docs/RELEASE_COMMANDS.md) and [publication checklist](docs/PUBLICATION_CHECKLIST.md) to prepare and review a deterministic source candidate.
+See the [v0.3.0 notes](docs/RELEASE_NOTES_V0_3.md), [changelog](CHANGELOG.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md). Maintainers can use the [release commands](docs/RELEASE_COMMANDS.md) and [publication checklist](docs/PUBLICATION_CHECKLIST.md) to prepare and review a deterministic source candidate.
+
+## What's new in v0.3
+
+Long Artex recordings open with a whole-run overview and the first 1,000 events. Details load as you browse. Eligible archives verify evidence in the background and reuse a verified disk index on reopen. The indexed path supports eligible plain tar archives up to 600 MiB. Recorded findings remain visible across pages, and the Condensed ruler focuses on observed model/tool activity.
+
+In a three-trial local comparison, a 6,751-event synthetic recording became playable in **1.50 s instead of 4.72 s**, with peak server memory falling from **195 to 140 MiB**. This compares the final on-demand detail change with the earlier indexed importer, using fresh state and warm filesystem cache. A separate default-loader check opened a 4,733-event recording in **2.35 s cold and 0.60 s on verified reopen** (one trial each). The [release notes](docs/RELEASE_NOTES_V0_3.md) explain the fixture-specific baselines, verification time and capacity costs.
 
 ## Try the synthetic viewer
 
@@ -39,6 +45,18 @@ Open the local URL printed by `viewer`. The demo writes a normalized bundle, sta
 
 ```bash
 python3 agentstoryline.py viewer /path/to/recording.tar --state-dir work/viewer-state
+```
+
+The local viewer and its file picker use the indexed loader by default for eligible Artex archives on POSIX systems with `/dev/fd`. It handles plain Artex v3 tar archives with a streamed model table over 8 MiB, enough model content to require compact storage, and more than 1,000 events.
+
+Page one includes the duration, participants, and findings for the whole recording. You can play, seek, and load more pages while the viewer verifies the evidence in the background. After verification, **Load exact event** reads the selected evidence. Full analysis and export build the complete package, subject to the portable recording limits.
+
+Reopen the same archive with the same state directory to reuse its verified index. The viewer checks the archive's digest on each import. If you close the viewer during verification, importing the same archive again restarts verification and reclaims the abandoned preview. The retained archive and index take disk space in the state directory.
+
+To use the previous synchronous loader, start the viewer with this setting. It applies to files opened from the command line and the file picker.
+
+```bash
+AGENTSTORYLINE_INDEXED_IMPORT=0 python3 agentstoryline.py viewer /path/to/recording.tar --state-dir work/viewer-state
 ```
 
 The same command accepts `.tar.zst`, an extracted Artex export directory, a supported snapshot JSON, a Codex native rollout JSONL, canonical offline OTLP protobuf-JSON, a native OrcaReplay `.orca`/`.orca.zip`, trajectory directory or plain tar, or a portable recording:
@@ -58,7 +76,19 @@ The viewer combines a storyline with animated chat or terminal messages, single/
 
 The Artex adapter accepts TaskArchiveSnapshot formats 1–3, including exports from the authenticated, read-only `GET /api/tasks/{id}/recording-export` endpoint. Prefer that endpoint for active tasks; it does not invoke archive lifecycle changes. Historical exports remain partial when data was not captured. AgentStoryline does not need Artex installed to inspect them.
 
-Native archives retain bounded transcript and workspace files with checksums. Transcript rows appear as recorded history, with evidence links under **Recording coverage → Source archive files**. The local viewer provides bounded text previews and explicit downloads for retained workspace/transcript files.
+Native archives retain bounded source files with checksums. Transcript rows appear as recorded history, with evidence links under **Recording coverage → Source archive files**. The local viewer provides text previews and downloads for retained files. Single native file uploads stream to the loopback service. Eligible indexed Artex archives and their designated model stream can be up to **600 MiB**. To use the earlier 192 MiB ceiling, set `AGENTSTORYLINE_INDEXED_TAR_LIMIT_MIB=192` when starting the viewer. Individual model rows, other archive members, and ordinary native uploads retain the 64 MiB limit, subject to adapter-specific limits. **Recording coverage** shows the local import receipt and offers **Download original native file** for retained single-file imports.
+
+## Browse long recordings
+
+The local viewer indexes the recording before opening it. With more than 1,000 events, the browser receives a whole-run overview and the first 1,000 events. The ruler, duration, participant counts and finding markers cover the full run. Use **Play** in Chat to watch messages arrive with Smart pacing. Drag the yellow playhead to preview the conversation as you move. An uncached destination loads while you hold the playhead there.
+
+When an Artex archive includes setup or export well outside its timestamped model and tool activity, the **Condensed** ruler measures elapsed time from the first observed model or tool action. **Before activity** and **After activity** mark the surrounding evidence. Select **Recorded** to see elapsed time from the start of the archive.
+
+The **Page coverage** strip below the ruler shows which pages have contributed clips to the storyline. A solid segment is loaded. Select a hatched segment to load that page without moving playback. When page ranges are too narrow to select or lack timestamps, the strip displays **Pages in order**.
+
+Switch to **Events** to browse the source rows, then scroll near the end of the list or use **Load next page**. Each loaded page adds its activity clips to the storyline. Older clips remain clickable after their event details leave the browser’s three-page cache. Clicking a clip or finding opens its evidence on demand.
+
+Recorded findings appear on the overview immediately and enter the milestone list at their recorded times. **Explained** adds saved milestone suggestions. When available, **Export recording** includes all pages. Native runs that exceed the portable format’s size or structure budget open locally with **Portable export unavailable**. For eligible recordings, **Full analysis view** opens the complete workspace for description generation, telemetry and other analysis tools.
 
 ## Improve descriptions optionally
 
@@ -73,7 +103,7 @@ To use your own API key, start the local viewer as above and load a recording:
 
 Generation sends selected recording excerpts to the configured provider and may incur charges. AgentStoryline keeps the API key in service memory for generation/retry; it is not included in saved recordings. Import and playback do not start generation. See the [API setup and troubleshooting guide](docs/IMPROVE_DESCRIPTIONS.md) for compatible providers, environment-key configuration and saving results.
 
-**Offline / Codex session** is the alternative without a separately configured API key: it queues a bound local job for a worker in your existing session. AgentStoryline cannot awaken Codex automatically or run a local model. With telemetry attached, generation targets the Artex Story; those explanations also appear in Both.
+For offline review, start the viewer with `--offline-worker local` to generate descriptions and optional milestones from recorded evidence using local rules. To deliver a job to an existing Codex session, use `--codex-thread SESSION`. The viewer distinguishes delivery, worker pickup and saved progress. With telemetry attached, generation targets the Artex Story and the results also appear in Both. See [offline review and worker options](docs/IMPROVE_DESCRIPTIONS.md#review-with-a-codex-session).
 
 Annotations are evidence-linked interpretations, stored separately with recoverable revisions. **Text → Original / Explained** chooses which text is displayed. Validation checks structure and citations; it does not establish factual correctness. Artex uses its dedicated profile; other sources use a conservative generic profile. See [description workflow and limits](docs/RELEASE_SCOPE_V0_1.md#optional-descriptions).
 
@@ -83,7 +113,7 @@ Milestones depend on supported source outcome evidence. Optional **Suggest miles
 
 The top-level **Export recording** button downloads the currently loaded portable AgentStoryline JSON and is disabled until a recording is loaded. It includes current descriptions and attached scripts, but does not embed original archive/workspace bytes. Under **Improve descriptions → Optional details**, **Save enriched recording** exports the current annotations and **Download HTML** exports a standalone viewer. Standalone HTML supports offline review; generating or persistently saving new descriptions requires the local service. Exports preserve recorded content and are not automatically redacted.
 
-Portable recordings are limited to 128 MiB and 5,000 rows in each event, message, actor, activity or lane collection; native-adapter limits do not guarantee that a recording fits the viewer. Portable JSON and HTML carry the source-file inventory and parsed history, but do not embed original workspace/transcript file bytes. Exact original-file downloads require the matching retained import in the same local state directory. Missing capture data and unavailable source files remain unavailable in an export. See [export boundaries](docs/RELEASE_SCOPE_V0_1.md#exports-and-original-evidence).
+Recording JSON is limited to 128 MiB. The local paged viewer accepts up to 50,000 rows in each main collection, subject to the JSON structure and adapter limits. Standalone HTML and the full analysis view support 5,000 rows per collection. The local viewer opens native imports with more than 8 MiB of normalized event data in a compact view. **Export compact recording** preserves every normalized event ID and timestamp along with bounded evidence previews. Use **Load exact event** in the local inspector for the corresponding full record. Reopen the portable copy with the same state directory to restore access to exact events and source downloads. With a different state directory, the portable copy remains viewable and the native file must be imported there for exact evidence access. The original native archive is a separate download. See [export boundaries](docs/RELEASE_SCOPE_V0_1.md#exports-and-original-evidence).
 
 ## Experimental sharing
 
@@ -97,7 +127,7 @@ Artex archive import is supported; Codex native-rollout, offline OTLP protobuf-J
 
 The common bundle remains schema `0.1` and the portable recording envelope remains version `1`. OTLP support is a pinned, offline protobuf-JSON profile with conservative GenAI mapping; it is not a live collector or a claim of universal OpenTelemetry compatibility. OrcaReplay native `.orca`/`.orca.zip` files are ZIP archives; plain tar is an additional import convenience. Imports retain manifest, event and referenced blob evidence, including recorded snapshot metadata and diffs; they do not restore a filesystem or Git state. LiteLLM and JEV-specific import or interpretation remain future work.
 
-Procedural execution is outside v0.2. Existing replay and generated-workflow modules remain experimental development references, with their explicit authorization and local scope controls. See [replay contract](docs/REPLAY.md) and [generated workflow](docs/GENERATED_WORKFLOW.md). A recording format does not establish execution portability.
+Procedural execution is outside v0.3. Existing replay and generated-workflow modules remain experimental development references, with their explicit authorization and local scope controls. See [replay contract](docs/REPLAY.md) and [generated workflow](docs/GENERATED_WORKFLOW.md). A recording format does not establish execution portability.
 
 ## Development and repository relationship
 
